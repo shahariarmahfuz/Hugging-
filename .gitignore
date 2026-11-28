@@ -1,0 +1,13 @@
+.hf.env
+.bridge.env
+*.env
+outputs/
+unsloth_compiled_cache/
+__pycache__/
+*.pyc
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.log
+.DS_Store

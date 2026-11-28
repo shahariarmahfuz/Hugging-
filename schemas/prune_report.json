@@ -1,0 +1,59 @@
+{
+  "source_model": "/tmp/qwen35_prune_work/raw",
+  "architecture": [
+    "Qwen3_5ForCausalLM"
+  ],
+  "model_type": "qwen3_5_text",
+  "elapsed_sec": 102.9,
+  "tokenizer": {
+    "orig_bpe_vocab": 248044,
+    "orig_added_tokens": 33,
+    "orig_merges": 247587,
+    "kept_bpe_vocab": 129514,
+    "kept_added_tokens": 33,
+    "kept_merges": 129233,
+    "raw_total_tokens": 129547,
+    "padded_vocab_size": 129664,
+    "category_counts": {
+      "single_byte": 256,
+      "ascii": 127658,
+      "partial_utf8": 816,
+      "extra_punct": 252,
+      "other_script": 118531,
+      "bengali": 531
+    },
+    "corpus_unique_tokens_seen": 1203,
+    "extra_from_corpus": 1,
+    "merge_closure_rounds": 1,
+    "roundtrip_verified_strings": 21902
+  },
+  "weights": {
+    "orig_params": 4659865088,
+    "kept_params": 3901991936,
+    "kept_tensors": 426,
+    "dropped_tensor_counts": {
+      "mtp": 15,
+      "visual": 297
+    },
+    "total_size_bytes": 7803991552,
+    "orig_embed_shape": [
+      248320,
+      2560
+    ],
+    "pruned_embed_shape": [
+      129664,
+      2560
+    ]
+  },
+  "verification": {
+    "loaded_config_class": "Qwen3_5TextConfig",
+    "loaded_model_type": "qwen3_5_text",
+    "loaded_vocab_size": 129664,
+    "loaded_tokenizer_class": "Qwen2Tokenizer",
+    "loaded_tok_len": 129547,
+    "sample_rendered_tokens": 4787
+  },
+  "pruned_dir_disk_bytes": 7816976930,
+  "pruned_dir_disk_mb": 7454.85,
+  "approx_orig_bf16_mb": 8887.99
+}
