@@ -25,6 +25,11 @@
 - **লাইভ চেকপয়েন্ট ও ফাইনাল LoRA ব্যাকআপ:** `Shahariar6566/next-egg-qwen35-4b-checkpoints`
 - **এক্সপোর্ট করা GGUF মডেল:** `Shahariar6566/next-egg-qwen35-4b-gguf`
 
+## বর্তমান ট্রেনিং অগ্রগতি (Colab T4 সেশন ১)
+- **১ম ইপক সম্পন্ন (`step 180/360`, `epoch=1.0`):** `train_loss=0.003274` (`grad_norm=0.1723`), অদেখা ১৬-টুল **`eval_loss=0.008513`** (`step 60: 0.0492 -> step 120: 0.0169 -> step 180: 0.008513`)
+- **HF Hub-এ সংরক্ষিত ব্যাকআপ:** `checkpoint-160`, `checkpoint-180`, `latest_checkpoint.json` এবং স্থায়ী ট্যাগ `step-120-eval-0.0169`, `epoch-1-step-180-eval-0.0085`
+- **অটো-রিজিউম:** নতুন Colab T4 সেশনে `bridge` কানেক্ট করে `train_qwen35_4b.py` চালালেই স্বয়ংক্রিয়ভাবে `checkpoint-180` থেকে ২য় ইপক (`181 -> 360`) শুরু হবে।
+
 ## দ্রুত চালানোর কমান্ড (Colab T4)
 ```bash
 # ১. লোকাল .hf.env তৈরি করে রিমোট ব্রিজ দিয়ে ওয়ার্কস্পেস ও সিক্রেট পাঠান
