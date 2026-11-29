@@ -229,6 +229,7 @@ def _warmup_kv_cache() -> None:
     global _LAST_SLOT_CONTAINS_AGENT_PREFIX, _LAST_TURN_PREFIX
     try:
         prefix_prompt = get_agent_shared_prefix()
+        print("[AI] Starting background Qwen3.5 prefix warmup (timeout=900s)...", flush=True)
         t0 = time.perf_counter()
         with GEN_LOCK:
             for n_pred in (0, 1):
@@ -248,7 +249,7 @@ def _warmup_kv_cache() -> None:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=360) as resp:
+                    with urllib.request.urlopen(req, timeout=900) as resp:
                         resp.read()
                     break
                 except urllib.error.HTTPError as he:
@@ -295,7 +296,7 @@ def _launch_llama_once(gguf_path: str, extra_flags: Optional[List[str]] = None) 
         "-tb", str(CPU_THREADS),
         "-np", "1",
         "-b", "512",
-        "-ub", "256",
+        "-ub", os.environ.get("LLAMA_UBATCH_SIZE", "256"),
     ]
     if extra_flags:
         cmd.extend(extra_flags)

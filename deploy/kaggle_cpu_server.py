@@ -285,6 +285,7 @@ def main() -> int:
         "LLAMA_SERVER_BIN": str(llama_bin),
         "LLAMA_SERVER_PORT": "8081",
         "LLAMA_CTX_SIZE": "8192",
+        "LLAMA_UBATCH_SIZE": "512",
         "CPU_THREADS": str(args.threads),
         "OMP_NUM_THREADS": str(args.threads),
         "OPENBLAS_NUM_THREADS": "1",
