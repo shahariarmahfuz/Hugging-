@@ -202,7 +202,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     p_bundle = sub.add_parser("upload-bundle", help="Upload training workspace bundle and extract remotely")
     p_bundle.add_argument("remote_dir", nargs="?", default="/content/next_egg_train")
-    p_bundle.add_argument("--dirs", nargs="+", default=["schemas", "dataset", "train", "deploy"])
+    p_bundle.add_argument("--dirs", nargs="+", default=["schemas", "dataset", "train", "deploy", "space_app"])
 
     p_hf = sub.add_parser("sync-hf-env", help="Securely upload .hf.env (mode 600) without echoing secrets")
     p_hf.add_argument("remote_dir", nargs="?", default="/content/next_egg_train")

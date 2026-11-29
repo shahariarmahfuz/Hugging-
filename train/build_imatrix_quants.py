@@ -152,13 +152,32 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
             if p.is_file():
                 p.chmod(0o755)
         if all((bin_dir / n).is_file() for n in needed):
-            # Smoke-test binary shared libs (e.g. libcudart on CUDA build); fallback to CPU tarball if missing
+            run_env = {**os.environ, "LD_LIBRARY_PATH": f"{bin_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"}
             test_run = subprocess.run(
-                [str(bin_dir / "llama-quantize"), "--help"],
-                env={**os.environ, "LD_LIBRARY_PATH": f"{bin_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"},
+                [str(bin_dir / "llama-bench"), "--list-devices"],
+                env=run_env,
                 capture_output=True,
+                text=True,
             )
-            if test_run.returncode == 0:
+            if has_cuda and test_run.returncode != 0:
+                cudart_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12760/cudart-llama-b12760-bin-ubuntu-cuda-12.8-x64.tar.gz"
+                print(f"Downloading CUDA 12.8 runtime libs from {cudart_url} ...", flush=True)
+                urllib.request.urlretrieve(cudart_url, tgz)
+                with tarfile.open(tgz, "r:gz") as tf:
+                    for member in tf.getmembers():
+                        if not member.isfile():
+                            continue
+                        member.name = os.path.basename(member.name)
+                        tf.extract(member, path=bin_dir)
+                tgz.unlink(missing_ok=True)
+                test_run = subprocess.run(
+                    [str(bin_dir / "llama-bench"), "--list-devices"],
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                )
+            if test_run.returncode == 0 and (not has_cuda or "CUDA" in (test_run.stdout + test_run.stderr)):
+                print("llama.cpp prebuilt devices:", (test_run.stdout or test_run.stderr).strip(), flush=True)
                 return {n: bin_dir / n for n in needed}
     except Exception as exc:
         print(f"[WARN] Prebuilt download/extract failed ({exc}); trying fallback...", flush=True)
@@ -238,27 +257,51 @@ def _ensure_f16_gguf(
         save_method="merged_16bit",
         maximum_memory_usage=0.55,
     )
+    # Free GPU VRAM & 12 GB system RAM immediately before HF->GGUF conversion
+    import gc, torch
+    del model, tokenizer
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     conv_candidates = [
         Path.home() / ".unsloth" / "llama.cpp" / "unsloth_convert_hf_to_gguf.py",
+        Path("/tmp/llama_cpp_py/convert_hf_to_gguf.py"),
         Path("/tmp/llama_cpp_imatrix/convert_hf_to_gguf.py"),
     ]
     conv_py = next((p for p in conv_candidates if p.is_file()), None)
     if conv_py is None:
-        _find_or_build_llama_tools()
-        conv_py = Path("/tmp/llama_cpp_imatrix/convert_hf_to_gguf.py")
+        py_repo = Path("/tmp/llama_cpp_py")
+        if not (py_repo / ".git").is_dir():
+            subprocess.run(
+                ["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(py_repo)],
+                check=True,
+            )
+        conv_py = py_repo / "convert_hf_to_gguf.py"
+        if (py_repo / "gguf-py").is_dir():
+            subprocess.run(["python3", "-m", "pip", "install", "-q", "-e", str(py_repo / "gguf-py")], check=False)
 
     _patch_llama_cpp_pruned_qwen35()
-    subprocess.run(
-        [
-            "python3", "-u", str(conv_py),
-            str(merged_dir),
-            "--outfile", str(f16_path),
-            "--outtype", "f16",
-            "--no-mtp",
-        ],
-        check=True,
-    )
+    # Patch upstream convert_hf_to_gguf.py pretokenizer hash too if running ggml-org converter
+    pruned_hash = "d9e800a7297095ffa287548c5c5bef8b102cdeab24b831872515efa205705f1d"
+    conv_txt = conv_py.read_text(encoding="utf-8", errors="replace")
+    if pruned_hash not in conv_txt and 'res = "qwen35"' in conv_txt:
+        conv_py.write_text(
+            conv_txt.replace(
+                '            res = "qwen35"',
+                '            res = "qwen35"\n'
+                f'        if chkhsh == "{pruned_hash}":\n'
+                '            res = "qwen35"',
+                1,
+            ),
+            encoding="utf-8",
+        )
+
+    help_out = subprocess.run(["python3", str(conv_py), "--help"], capture_output=True, text=True)
+    cmd = ["python3", "-u", str(conv_py), str(merged_dir), "--outfile", str(f16_path), "--outtype", "f16"]
+    if "--no-mtp" in (help_out.stdout + help_out.stderr):
+        cmd.append("--no-mtp")
+    subprocess.run(cmd, check=True)
     return f16_path
 
 
