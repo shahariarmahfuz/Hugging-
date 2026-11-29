@@ -945,9 +945,6 @@ def reconcile_collection_cash_out_status(data: Dict[str, Any]) -> Dict[str, Any]
 
         scored: List[Tuple[int, Dict[str, Any]]] = []
         for row, full_bn, dist_bn, dist_lat in cand_meta:
-            pend = float(row.get("pending_amount") or 0.0)
-            if pend <= 0.01:
-                continue
             score = 0
             if full_bn and (full_bn in hay_norm or (dist_bn and all(t in hay_stems for t in dist_bn))):
                 score = 2
@@ -961,11 +958,12 @@ def reconcile_collection_cash_out_status(data: Dict[str, Any]) -> Dict[str, Any]
         matched_row: Optional[Dict[str, Any]] = None
         if scored:
             max_sc = max(sc for sc, _ in scored)
-            top_rows = [r for sc, r in scored if sc == max_sc]
-            if len(top_rows) == 1:
-                matched_row = top_rows[0]
-            else:
-                exact_amt = [r for r in top_rows if abs(float(r.get("pending_amount") or 0.0) - co_amt) <= 1.0]
+            all_top = [r for sc, r in scored if sc == max_sc]
+            pending_top = [r for r in all_top if float(r.get("pending_amount") or 0.0) > 0.01]
+            if len(all_top) == 1 and len(pending_top) == 1:
+                matched_row = pending_top[0]
+            elif pending_top:
+                exact_amt = [r for r in pending_top if abs(float(r.get("pending_amount") or 0.0) - co_amt) <= 1.0]
                 if len(exact_amt) == 1:
                     matched_row = exact_amt[0]
 
