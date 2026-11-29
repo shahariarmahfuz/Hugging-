@@ -1199,7 +1199,7 @@ def _compact_tool_result(tool_name: str, mcp_res: Dict[str, Any]) -> str:
                     ]
                 trimmed_items.append(row)
 
-            compact = {"total": data.get("total", len(all_items)), "items": trimmed_items}
+            compact: Dict[str, Any] = {"total": data.get("total", len(all_items))}
             if isinstance(data.get("aggregate"), dict):
                 compact["aggregate"] = data["aggregate"]
             if tool_name == "list_sales":
@@ -1227,6 +1227,7 @@ def _compact_tool_result(tool_name: str, mcp_res: Dict[str, Any]) -> str:
                     "sum_amount": round(sum_amt, 2),
                     "dates": sorted(dates_seen)[:10],
                 }
+            compact["items"] = trimmed_items
 
     out_obj: Dict[str, Any] = {"ok": True, "data": compact}
     if mcp_res.get("already_exists"):
