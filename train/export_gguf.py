@@ -45,24 +45,28 @@ def ensure_gguf_build_deps() -> None:
 _PRUNED_QWEN35_VOCAB_HASH = "d9e800a7297095ffa287548c5c5bef8b102cdeab24b831872515efa205705f1d"
 
 
-def _patch_llama_cpp_pruned_qwen35() -> None:
-    """Register pruned Qwen3.5 text-only BPE pretokenizer hash in Unsloth's llama.cpp converter."""
-    base_py = Path.home() / ".unsloth" / "llama.cpp" / "conversion" / "base.py"
-    if not base_py.is_file():
-        return
-    txt = base_py.read_text(encoding="utf-8", errors="replace")
-    if _PRUNED_QWEN35_VOCAB_HASH in txt:
-        return
+def _patch_llama_cpp_pruned_qwen35(llama_root: Optional[Path] = None) -> None:
+    """Register pruned Qwen3.5 text-only BPE pretokenizer hash in llama.cpp converter."""
+    root = llama_root or (Path.home() / ".unsloth" / "llama.cpp")
+    targets = [
+        root / "conversion" / "base.py",
+        root / "convert_hf_to_gguf.py",
+        root / "unsloth_convert_hf_to_gguf.py",
+    ]
     anchor = '            res = "qwen35"'
-    if anchor in txt:
-        txt = txt.replace(
-            anchor,
-            anchor
-            + f'\n        if chkhsh == "{_PRUNED_QWEN35_VOCAB_HASH}":\n'
-            + '            res = "qwen35"',
-            1,
-        )
-        base_py.write_text(txt, encoding="utf-8")
+    patch_block = (
+        anchor
+        + f'\n        if chkhsh == "{_PRUNED_QWEN35_VOCAB_HASH}":\n'
+        + '            res = "qwen35"'
+    )
+    for target in targets:
+        if not target.is_file():
+            continue
+        txt = target.read_text(encoding="utf-8", errors="replace")
+        if _PRUNED_QWEN35_VOCAB_HASH in txt:
+            continue
+        if anchor in txt:
+            target.write_text(txt.replace(anchor, patch_block, 1), encoding="utf-8")
 
 
 def _convert_and_quantize_no_mtp(out_dir: Path, quants: List[str]) -> List[Path]:

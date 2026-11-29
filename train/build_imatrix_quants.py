@@ -236,33 +236,43 @@ def _ensure_f16_gguf(
         print(f"Reusing existing F16 GGUF: {f16_path}")
         return f16_path
 
-    resolved_lora = resolve_lora_model_path(
-        str(lora_dir), checkpoint_repo, checkpoint_subdir, revision, hf_token
-    )
-    from unsloth import FastLanguageModel
-
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=resolved_lora,
-        max_seq_length=max_seq_len,
-        dtype=None,
-        load_in_4bit=True,
-        token=hf_token,
-    )
     merged_dir = f16_path.parent / "merged_hf_16bit"
-    merged_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Saving merged 16-bit weights to {merged_dir} ...")
-    model.save_pretrained_merged(
-        str(merged_dir),
-        tokenizer,
-        save_method="merged_16bit",
-        maximum_memory_usage=0.55,
+    has_merged_weights = (merged_dir / "config.json").is_file() and (
+        (merged_dir / "model.safetensors.index.json").is_file()
+        or (merged_dir / "model.safetensors").is_file()
+        or any(merged_dir.glob("*.safetensors"))
     )
-    # Free GPU VRAM & 12 GB system RAM immediately before HF->GGUF conversion
-    import gc, torch
-    del model, tokenizer
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if has_merged_weights:
+        print(f"Reusing existing merged 16-bit HF weights: {merged_dir}", flush=True)
+    else:
+        resolved_lora = resolve_lora_model_path(
+            str(lora_dir), checkpoint_repo, checkpoint_subdir, revision, hf_token
+        )
+        from unsloth import FastLanguageModel
+
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name=resolved_lora,
+            max_seq_length=max_seq_len,
+            dtype=None,
+            load_in_4bit=True,
+            token=hf_token,
+        )
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Saving merged 16-bit weights to {merged_dir} ...", flush=True)
+        model.save_pretrained_merged(
+            str(merged_dir),
+            tokenizer,
+            save_method="merged_16bit",
+            maximum_memory_usage=0.55,
+        )
+        # Free GPU VRAM & 12 GB system RAM immediately before HF->GGUF conversion
+        import gc
+        import torch
+
+        del model, tokenizer
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     conv_candidates = [
         Path.home() / ".unsloth" / "llama.cpp" / "unsloth_convert_hf_to_gguf.py",
@@ -281,21 +291,7 @@ def _ensure_f16_gguf(
         if (py_repo / "gguf-py").is_dir():
             subprocess.run(["python3", "-m", "pip", "install", "-q", "-e", str(py_repo / "gguf-py")], check=False)
 
-    _patch_llama_cpp_pruned_qwen35()
-    # Patch upstream convert_hf_to_gguf.py pretokenizer hash too if running ggml-org converter
-    pruned_hash = "d9e800a7297095ffa287548c5c5bef8b102cdeab24b831872515efa205705f1d"
-    conv_txt = conv_py.read_text(encoding="utf-8", errors="replace")
-    if pruned_hash not in conv_txt and 'res = "qwen35"' in conv_txt:
-        conv_py.write_text(
-            conv_txt.replace(
-                '            res = "qwen35"',
-                '            res = "qwen35"\n'
-                f'        if chkhsh == "{pruned_hash}":\n'
-                '            res = "qwen35"',
-                1,
-            ),
-            encoding="utf-8",
-        )
+    _patch_llama_cpp_pruned_qwen35(conv_py.parent)
 
     help_out = subprocess.run(["python3", str(conv_py), "--help"], capture_output=True, text=True)
     cmd = ["python3", "-u", str(conv_py), str(merged_dir), "--outfile", str(f16_path), "--outtype", "f16"]
@@ -350,6 +346,8 @@ def _eval_gguf_accuracy(
     port = 18089
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = f"{server_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
+    srv_log = Path("/tmp/llama_eval_server.log")
+    srv_log_f = srv_log.open("w", encoding="utf-8")
     proc = subprocess.Popen(
         [
             str(server_bin),
@@ -361,14 +359,16 @@ def _eval_gguf_accuracy(
             "-np", "1",
         ],
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=srv_log_f,
+        stderr=subprocess.STDOUT,
         env=env,
     )
+    srv_log_f.close()
     try:
         for _ in range(120):
             if proc.poll() is not None:
-                raise RuntimeError(f"llama-server failed to start on {gguf_path}")
+                tail = srv_log.read_text(encoding="utf-8", errors="replace")[-1500:]
+                raise RuntimeError(f"llama-server failed to start on {gguf_path}:\n{tail}")
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                     if r.status == 200:
@@ -376,8 +376,11 @@ def _eval_gguf_accuracy(
             except Exception:
                 pass
             time.sleep(0.5)
+        else:
+            tail = srv_log.read_text(encoding="utf-8", errors="replace")[-1500:]
+            raise RuntimeError(f"llama-server health timeout on {gguf_path}:\n{tail}")
 
-        def _complete(prompt: str, n_pred: int) -> str:
+        def _complete(prompt: str, n_pred: int) -> List[Dict[str, Any]]:
             payload = {
                 "prompt": prompt,
                 "n_predict": n_pred,
@@ -394,7 +397,10 @@ def _eval_gguf_accuracy(
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=180) as resp:
-                return str(json.loads(resp.read().decode("utf-8")).get("content") or "")
+                raw = str(json.loads(resp.read().decode("utf-8")).get("content") or "")
+            if "</think>" in raw and "<think>" not in raw:
+                raw = f"<think>\n{raw}"
+            return parse_tool_calls(raw)
 
         ood_passed = 0
         for probe in _DIRTY_OOD_PROBES:
@@ -404,7 +410,7 @@ def _eval_gguf_accuracy(
                 enable_thinking=False,
                 add_generation_prompt=True,
             )
-            p_calls = parse_tool_calls(_complete(p_str, 256))
+            p_calls = _complete(p_str, 256)
             if not probe["expect_tool"]:
                 ok = len(p_calls) == 0
             else:
@@ -423,7 +429,7 @@ def _eval_gguf_accuracy(
                 msgs[:2], openai_tools=openai_tools, enable_thinking=think, add_generation_prompt=True
             )
             exp_calls = [tc["function"] for tc in (msgs[2].get("tool_calls") or [])]
-            pred_calls = parse_tool_calls(_complete(prompt_str, 512 if think else 256))
+            pred_calls = _complete(prompt_str, 512 if think else 256)
             if not exp_calls:
                 rest_ex += 1
                 if not pred_calls:
