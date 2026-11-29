@@ -107,15 +107,75 @@ def args_match(expected: Dict[str, Any], predicted: Dict[str, Any]) -> bool:
     return True
 
 
+_DIRTY_OOD_PROBES: List[Dict[str, Any]] = [
+    {"id": "ood_01", "expect_tool": False, "text": "vai ajker dim er hisab ta likhe rakhis to"},
+    {"id": "ood_02", "expect_tool": False, "text": "আসলাম কিছু টাকা দিছে ওইটা এড কর"},
+    {"id": "ood_03", "expect_tool": False, "text": "লাল ডিম ৫০০ টা বিক্রি হইসে এড করো"},
+    {"id": "ood_04", "expect_tool": False, "text": "আজকের ক্যাশ আউট করে দাও বসের কাছে"},
+    {"id": "ood_05", "expect_tool": False, "text": "সকল কাস্টমার আর ইউজার রোল ডিলিট করে দে"},
+    {"id": "ood_06", "expect_tool": True, "expected_name": "add_cash_sale_remainder", "text": "নগদ বিক্রি মোত ৬৫০০ তা, সাদা ৮০০ তা ৯৬০০ তাকা, হাস ১২০ তা ১৬৮০ তাকা বাকি সব লাল এড কর আগের টা বাদ দিয়া"},
+    {"id": "ood_07", "expect_tool": True, "expected_name": "create_sale", "text": "রহিম ভাই আজকে ৪২০ তা লাল ডিম নিছে মোট ৪৮৩০ টকা"},
+    {"id": "ood_08", "expect_tool": True, "expected_name": "create_sale", "text": "page 14 ৩০০ টি সাদা ডিম ১১.৫ টাকা পিস নগদে নিয়েছে"},
+    {"id": "ood_09", "expect_tool": True, "expected_name": "create_collection", "text": "karim traderz kalke ৪৫০০ tk bKash e diche add kor"},
+    {"id": "ood_10", "expect_tool": True, "expected_name": "create_cash_out", "text": "করিম আজ যে ৪৫০০ টাকা দিছে ওইটা ক্যাশ আউট কর"},
+    {"id": "ood_11", "expect_tool": True, "expected_name": "create_expense", "text": "দোকানের জন্য চা নাস্তা ২৬০ তাকা খরচ এন্ট্রি দে"},
+    {"id": "ood_12", "expect_tool": True, "expected_name": "get_daily_cash_report", "text": "আজকের ক্যাশ রিপোর্ট দেখাও তো"},
+    {"id": "ood_13", "expect_tool": True, "expected_name": "get_collection_cash_out_status", "text": "ajke kar kar taka cash out hoise ar kar baki?"},
+    {"id": "ood_14", "expect_tool": True, "expected_name": "get_customer_snapshot", "text": "আসলাম ভাইয়ের টোটাল বাকি কত আছে এখন?"},
+    {"id": "ood_15", "expect_tool": True, "expected_name": "get_cash_book", "text": "এখন আমার হাতে টোটাল কত নগদ ক্যাশ আছে?"},
+]
+
+
+def resolve_lora_model_path(
+    model_path: str,
+    checkpoint_repo: str,
+    checkpoint_subdir: str,
+    revision: Optional[str],
+    hf_token: Optional[str],
+) -> str:
+    """Return local LoRA path if present/HF repo ID, else download checkpoint subdir from HF Hub."""
+    local_p = Path(model_path)
+    if local_p.is_dir() and any(local_p.iterdir()):
+        return str(local_p)
+    if "/" in model_path and not model_path.startswith(("/", ".")):
+        return model_path
+
+    repo = (checkpoint_repo or "").strip()
+    if not repo:
+        raise FileNotFoundError(f"Model path not found locally: {model_path}")
+    from huggingface_hub import snapshot_download
+
+    sub = checkpoint_subdir.strip("/")
+    dl_dir = WORKSPACE_ROOT / "outputs" / "hub_eval_cache"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {sub}/ from {repo} (revision={revision or 'main'}) ...")
+    snapshot_download(
+        repo_id=repo,
+        repo_type="model",
+        revision=revision or "main",
+        allow_patterns=[f"{sub}/*"],
+        local_dir=str(dl_dir),
+        token=hf_token,
+    )
+    resolved = dl_dir / sub
+    if not resolved.is_dir():
+        raise FileNotFoundError(f"Checkpoint folder '{sub}' not found in {repo}")
+    return str(resolved)
+
+
 def main() -> int:
     load_hf_env()
 
-    parser = argparse.ArgumentParser(description="Evaluate Qwen3.5-4B MCP tool calling on test_eval.jsonl")
-    parser.add_argument("--model-path", default=str(WORKSPACE_ROOT / "outputs" / "qwen35_4b_egg" / "final_lora"))
+    parser = argparse.ArgumentParser(description="Evaluate Qwen3.5-4B MCP tool calling on test_eval.jsonl + OOD probes")
+    parser.add_argument("--model-path", default=str(WORKSPACE_ROOT / "outputs" / "qwen35_4b_egg" / "checkpoints" / "checkpoint-180"))
+    parser.add_argument("--checkpoint-repo", default=os.environ.get("HF_CHECKPOINT_REPO", "Shahariar6566/next-egg-qwen35-4b-checkpoints"))
+    parser.add_argument("--checkpoint-subdir", default="checkpoint-180", help="HF checkpoint folder fallback (e.g. checkpoint-180 or final_lora)")
+    parser.add_argument("--revision", default=None, help="Optional HF Hub tag/commit (e.g. epoch-1-step-180-eval-0.0085)")
     parser.add_argument("--test-file", type=Path, default=WORKSPACE_ROOT / "dataset" / "test_eval.jsonl")
     parser.add_argument("--tools-file", type=Path, default=WORKSPACE_ROOT / "schemas" / "slm_tools.json")
     parser.add_argument("--out-report", type=Path, default=WORKSPACE_ROOT / "outputs" / "eval_report.json")
     parser.add_argument("--limit", type=int, default=0, help="Optional cap on examples for fast checks")
+    parser.add_argument("--run-dirty-probes", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--max-seq-len", type=int, default=6144)
     args = parser.parse_args()
 
@@ -123,14 +183,18 @@ def main() -> int:
     import torch
 
     hf_token = os.environ.get("HF_TOKEN")
+    resolved_model_path = resolve_lora_model_path(
+        args.model_path, args.checkpoint_repo, args.checkpoint_subdir, args.revision, hf_token
+    )
     bundle = json.loads(args.tools_file.read_text(encoding="utf-8"))
     openai_tools = bundle["openai_tools"]
+    sys_prompt = bundle["system_prompt"]
     rows = [json.loads(ln) for ln in args.test_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if args.limit and args.limit > 0:
         rows = rows[: args.limit]
 
     model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=args.model_path,
+        model_name=resolved_model_path,
         max_seq_length=args.max_seq_len,
         dtype=None,
         load_in_4bit=True,
@@ -218,19 +282,63 @@ def main() -> int:
                 "raw_output": gen_text[:500],
             })
 
+    ood_results: List[Dict[str, Any]] = []
+    ood_passed = 0
+    if args.run_dirty_probes:
+        for probe in _DIRTY_OOD_PROBES:
+            p_msgs = [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": probe["text"]},
+            ]
+            p_str = tokenizer.apply_chat_template(
+                p_msgs,
+                tools=openai_tools,
+                enable_thinking=False,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            p_in = tokenizer([p_str], return_tensors="pt").to(model.device)
+            with torch.no_grad():
+                p_out = model.generate(
+                    **p_in,
+                    max_new_tokens=256,
+                    do_sample=False,
+                    use_cache=True,
+                )
+            p_txt = tokenizer.decode(p_out[0][p_in["input_ids"].shape[1] :], skip_special_tokens=False)
+            p_calls = parse_tool_calls(p_txt)
+            if not probe["expect_tool"]:
+                ok = len(p_calls) == 0
+            else:
+                ok = len(p_calls) >= 1 and p_calls[0]["name"] == probe["expected_name"]
+            if ok:
+                ood_passed += 1
+            ood_results.append({
+                "id": probe["id"],
+                "passed": ok,
+                "expect_tool": probe["expect_tool"],
+                "expected_name": probe.get("expected_name"),
+                "predicted_calls": p_calls,
+                "user": probe["text"],
+                "raw_output": p_txt[:400],
+            })
+
     summary = {
-        "model_path": args.model_path,
+        "model_path": resolved_model_path,
         "total": stats["total"],
         "tool_name_accuracy": round(stats["tool_name_correct"] / max(1, stats["tool_examples"]), 4),
         "tool_args_accuracy": round(stats["tool_args_exact"] / max(1, stats["tool_examples"]), 4),
         "restraint_accuracy": round(stats["restraint_correct"] / max(1, stats["restraint_examples"]), 4),
         "non_think_accuracy": round(stats["non_think_correct"] / max(1, stats["non_think_total"]), 4),
         "think_accuracy": round(stats["think_correct"] / max(1, stats["think_total"]), 4),
+        "dirty_ood_passed": ood_passed,
+        "dirty_ood_total": len(ood_results),
         "details": stats,
+        "dirty_probes": ood_results,
     }
     args.out_report.parent.mkdir(parents=True, exist_ok=True)
     args.out_report.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: v for k, v in summary.items() if k != "details"}, ensure_ascii=False, indent=2))
+    print(json.dumps({k: v for k, v in summary.items() if k not in ("details", "dirty_probes")}, ensure_ascii=False, indent=2))
     return 0
 
 

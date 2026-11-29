@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export fine-tuned Qwen3.5-4B LoRA checkpoint to text-only Q4_K_M GGUF (with HF Hub download & push)."""
+"""Export fine-tuned Qwen3.5-4B LoRA checkpoint to text-only GGUF (Q4_K_M, Q5_K_M, Q6_K) & push to HF Hub."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
@@ -50,10 +50,22 @@ def main() -> int:
     parser.add_argument(
         "--checkpoint-repo",
         default=os.environ.get("HF_CHECKPOINT_REPO", "Shahariar6566/next-egg-qwen35-4b-checkpoints"),
-        help="HF Hub repo containing final_lora/ fallback if --lora-dir is missing locally",
+        help="HF Hub repo fallback if --lora-dir is missing locally",
     )
+    parser.add_argument(
+        "--checkpoint-subdir",
+        default="checkpoint-180",
+        help="Subdirectory inside --checkpoint-repo (e.g. checkpoint-180 or final_lora)",
+    )
+    parser.add_argument("--revision", default=None, help="Optional HF tag/commit (e.g. epoch-1-step-180-eval-0.0085)")
     parser.add_argument("--out-dir", type=Path, default=WORKSPACE_ROOT / "outputs" / "qwen35_4b_egg_gguf")
-    parser.add_argument("--quant", default="q4_k_m", help="GGUF quantization method (default: q4_k_m)")
+    parser.add_argument(
+        "--quants",
+        nargs="+",
+        default=["q4_k_m", "q6_k"],
+        help="One or more GGUF quantization methods (default: q4_k_m q6_k)",
+    )
+    parser.add_argument("--quant", default=None, help="Single-quant alias overriding --quants if specified")
     parser.add_argument("--max-seq-len", type=int, default=6144)
     parser.add_argument(
         "--push-to-hub",
@@ -63,6 +75,7 @@ def main() -> int:
     parser.add_argument("--public", action="store_true", help="Make target GGUF repo public instead of private")
     args = parser.parse_args()
 
+    quants: List[str] = [args.quant] if args.quant else list(dict.fromkeys(args.quants))
     hf_token = os.environ.get("HF_TOKEN")
     lora_dir = args.lora_dir
 
@@ -72,19 +85,21 @@ def main() -> int:
             raise FileNotFoundError(f"LoRA directory not found: {lora_dir}")
         from huggingface_hub import snapshot_download
 
-        dl_base = WORKSPACE_ROOT / "outputs" / "hub_final_lora"
+        sub = args.checkpoint_subdir.strip("/")
+        dl_base = WORKSPACE_ROOT / "outputs" / "hub_lora_export"
         dl_base.mkdir(parents=True, exist_ok=True)
-        print(f"Downloading final_lora/ from {ckpt_repo} ...")
+        print(f"Downloading {sub}/ from {ckpt_repo} (revision={args.revision or 'main'}) ...")
         snapshot_download(
             repo_id=ckpt_repo,
             repo_type="model",
-            allow_patterns=["final_lora/*"],
+            revision=args.revision or "main",
+            allow_patterns=[f"{sub}/*"],
             local_dir=str(dl_base),
             token=hf_token,
         )
-        lora_dir = dl_base / "final_lora"
+        lora_dir = dl_base / sub
         if not lora_dir.is_dir():
-            raise FileNotFoundError(f"final_lora/ not found in downloaded checkpoint repo {ckpt_repo}")
+            raise FileNotFoundError(f"{sub}/ not found in downloaded checkpoint repo {ckpt_repo}")
 
     ensure_gguf_build_deps()
 
@@ -100,11 +115,12 @@ def main() -> int:
     )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Exporting GGUF ({args.quant}) to {args.out_dir} ...")
+    quant_arg = quants if len(quants) > 1 else quants[0]
+    print(f"Exporting GGUF ({quants}) to {args.out_dir} ...")
     model.save_pretrained_gguf(
         str(args.out_dir),
         tokenizer,
-        quantization_method=args.quant,
+        quantization_method=quant_arg,
     )
 
     gguf_files = sorted(args.out_dir.rglob("*.gguf"))
@@ -124,14 +140,14 @@ def main() -> int:
             private=not args.public,
             exist_ok=True,
         )
-        print(f"Uploading GGUF files to private HF Hub repo: {push_repo} ...")
+        print(f"Uploading {len(gguf_files)} GGUF files to HF Hub repo: {push_repo} ...")
         for gf in gguf_files:
             api.upload_file(
                 path_or_fileobj=str(gf),
                 path_in_repo=gf.name,
                 repo_id=push_repo,
                 repo_type="model",
-                commit_message=f"Upload {gf.name} ({args.quant})",
+                commit_message=f"Upload {gf.name} from {lora_dir.name}",
             )
         print("Upload complete!")
 
