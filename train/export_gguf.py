@@ -121,6 +121,8 @@ def main() -> int:
         str(args.out_dir),
         tokenizer,
         quantization_method=quant_arg,
+        max_shard_size="2GB",
+        maximum_memory_usage=0.55,
     )
 
     gguf_files = sorted(args.out_dir.rglob("*.gguf"))
