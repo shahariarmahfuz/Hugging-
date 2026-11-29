@@ -487,6 +487,7 @@ def main() -> int:
     parser.add_argument("--quants", nargs="+", default=["q4_0", "q4_k_m", "q3_k_m", "iq4_xs"])
     parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads to benchmark (4 = Kaggle CPU)")
     parser.add_argument("--eval-limit", type=int, default=0, help="0 = full 60-example test_eval.jsonl")
+    parser.add_argument("--append-report", action="store_true", help="Merge results into existing quant_benchmark_report.json")
     parser.add_argument("--push-to-hub", default="", help="Optional HF GGUF repo id to upload winning GGUFs")
     args = parser.parse_args()
 
@@ -534,12 +535,17 @@ def main() -> int:
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = f"{quant_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
 
-    results: List[Dict[str, Any]] = []
     report_path = WORKSPACE_ROOT / "schemas" / "quant_benchmark_report.json"
+    results: List[Dict[str, Any]] = []
+    if args.append_report and report_path.is_file():
+        results = json.loads(report_path.read_text(encoding="utf-8"))
+    new_rows: List[Dict[str, Any]] = []
     has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
     for q in args.quants:
-        q_low = q.strip().lower()
-        use_imatrix = q_low in ("q3_k_m", "iq4_xs", "q3_k_l", "iq3_m")
+        q_raw = q.strip().lower()
+        explicit_imatrix = q_raw.startswith("imatrix-")
+        q_low = q_raw[len("imatrix-"):] if explicit_imatrix else q_raw
+        use_imatrix = explicit_imatrix or (q_low in ("q3_k_m", "iq4_xs", "q3_k_l", "iq3_m"))
         tag = f"imatrix-{q_low}" if use_imatrix else q_low
         out_gguf = args.work_dir / f"next-egg-qwen35-4b-{tag}.gguf"
         if not out_gguf.is_file():
@@ -561,7 +567,9 @@ def main() -> int:
             limit=args.eval_limit,
         )
         row = {"quant": tag, "path": str(out_gguf), **cpu_perf, **acc}
+        results = [r for r in results if r.get("quant") != tag]
         results.append(row)
+        new_rows.append(row)
         print("BENCH RESULT:", json.dumps(row, ensure_ascii=False), flush=True)
         report_path.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -572,7 +580,7 @@ def main() -> int:
             raise RuntimeError("HF_TOKEN missing for upload")
         from huggingface_hub import HfApi
         api = HfApi(token=hf_token)
-        for row in results:
+        for row in new_rows:
             gf = Path(row["path"])
             api.upload_file(
                 path_or_fileobj=str(gf),

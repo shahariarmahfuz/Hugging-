@@ -1,0 +1,54 @@
+[
+  {
+    "quant": "q4_0",
+    "path": "/content/next_egg_train/outputs/imatrix_quants/next-egg-qwen35-4b-q4_0.gguf",
+    "cpu_threads": 2,
+    "pp256_tok_s": 352.51,
+    "tg48_tok_s": 1.95,
+    "size_gib": 2.131,
+    "tool_name_accuracy": 0.9634,
+    "tool_args_accuracy": 0.7927,
+    "restraint_accuracy": 1.0,
+    "dirty_ood_passed": 10,
+    "dirty_ood_total": 16
+  },
+  {
+    "quant": "q4_k_m",
+    "path": "/content/next_egg_train/outputs/imatrix_quants/next-egg-qwen35-4b-q4_k_m.gguf",
+    "cpu_threads": 2,
+    "pp256_tok_s": 329.78,
+    "tg48_tok_s": 2.78,
+    "size_gib": 2.315,
+    "tool_name_accuracy": 0.9878,
+    "tool_args_accuracy": 0.8415,
+    "restraint_accuracy": 0.875,
+    "dirty_ood_passed": 9,
+    "dirty_ood_total": 16
+  },
+  {
+    "quant": "imatrix-q3_k_m",
+    "path": "/content/next_egg_train/outputs/imatrix_quants/next-egg-qwen35-4b-imatrix-q3_k_m.gguf",
+    "cpu_threads": 2,
+    "pp256_tok_s": 387.38,
+    "tg48_tok_s": 2.44,
+    "size_gib": 1.902,
+    "tool_name_accuracy": 0.9512,
+    "tool_args_accuracy": 0.7866,
+    "restraint_accuracy": 0.875,
+    "dirty_ood_passed": 9,
+    "dirty_ood_total": 16
+  },
+  {
+    "quant": "imatrix-iq4_xs",
+    "path": "/content/next_egg_train/outputs/imatrix_quants/next-egg-qwen35-4b-imatrix-iq4_xs.gguf",
+    "cpu_threads": 2,
+    "pp256_tok_s": 355.0,
+    "tg48_tok_s": 2.23,
+    "size_gib": 2.14,
+    "tool_name_accuracy": 1.0,
+    "tool_args_accuracy": 0.8963,
+    "restraint_accuracy": 0.9375,
+    "dirty_ood_passed": 10,
+    "dirty_ood_total": 16
+  }
+]
