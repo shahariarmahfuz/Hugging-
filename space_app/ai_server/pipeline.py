@@ -36,7 +36,12 @@ from .mcp_client import (
     resolve_target_connection,
 )
 from .model_engine import _generate_model_turn
-from .normalizer import _norm_bn_orth, _strip_bn_inflection, normalize_args_with_live_db
+from .normalizer import (
+    _norm_bn_orth,
+    _strip_bn_inflection,
+    normalize_args_with_live_db,
+    reconcile_collection_cash_out_status,
+)
 from .reconcile import (
     _execute_reconcile_customer_daily_sales,
     _try_parse_daily_reconcile_request,
@@ -731,6 +736,12 @@ def _run_react_sequence(
                     )
                 if mcp_res is None:
                     mcp_res = call_mcp(tname, norm_args, mcp_url, api_key)
+                    if (
+                        tname == "get_collection_cash_out_status"
+                        and mcp_res.get("ok")
+                        and isinstance(mcp_res.get("data"), dict)
+                    ):
+                        mcp_res["data"] = reconcile_collection_cash_out_status(mcp_res["data"])
                     if (
                         tname in ("search_suppliers", "search_customers")
                         and mcp_res.get("ok")

@@ -866,3 +866,162 @@ def normalize_args_with_live_db(
 
     unique_notes = list(dict.fromkeys(notes))
     return norm, unique_notes
+
+
+_CO_GENERIC_TOKENS = {
+    _norm_bn_orth(w)
+    for w in (
+        "মিয়া", "মিয়া", "ইসলাম", "উদ্দিন", "উদ্দীন", "আহমেদ", "আহমদ", "হক",
+        "শেখ", "খান", "হোসেন", "আলী", "আলি", "রহমান", "করিম", "ভাই", "সাহেব",
+        "স্টোর", "ট্রেডার্স", "এন্টারপ্রাইজ", "পোল্ট্রি", "ফার্ম",
+        "নগদ", "বিক্রি", "হিসাব", "ক্যাশ", "টাকা", "জমা", "খরচ", "আউট", "কালেকশন",
+    )
+}
+
+
+def reconcile_collection_cash_out_status(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Reconcile unmatched `other_cash_outs` against multi-word customer names via Bengali stems."""
+    if not isinstance(data, dict):
+        return data
+    others = data.get("other_cash_outs") or []
+    not_out = data.get("not_cashed_out") or []
+    part_out = data.get("partially_cashed_out") or []
+    if not others or not (not_out or part_out):
+        return data
+
+    out = copy.deepcopy(data)
+    all_rows: List[Dict[str, Any]] = []
+    for key in ("cashed_out", "partially_cashed_out", "not_cashed_out"):
+        for row in out.get(key) or []:
+            if isinstance(row, dict):
+                all_rows.append(row)
+
+    # Precompute normalized full/distinguishing Bengali & Latin tokens per collected customer
+    cand_meta: List[Tuple[Dict[str, Any], str, List[str], List[str]]] = []
+    for row in all_rows:
+        cname = unicodedata.normalize("NFC", str(row.get("customer_name") or "").strip())
+        if not cname:
+            continue
+        words = [
+            _norm_bn_orth(w)
+            for w in re.findall(r"[\u0980-\u09FFA-Za-z0-9]+", cname)
+            if len(w.strip()) >= 2
+        ]
+        dist_bn = [w for w in words if w not in _CO_GENERIC_TOKENS]
+        if not dist_bn and words and len(words[0]) >= 3:
+            dist_bn = [words[0]]
+        dist_lat = []
+        for w in dist_bn:
+            lat = _strip_noise_latin(transliterate_bn_to_latin(w) if BN_CHAR_RE.search(w) else w)
+            if len(lat) >= 4:
+                dist_lat.append(lat)
+        cand_meta.append((row, _norm_bn_orth(cname), dist_bn, dist_lat))
+
+    remaining_others: List[Dict[str, Any]] = []
+    changed = False
+
+    for co in out.get("other_cash_outs") or []:
+        if not isinstance(co, dict):
+            continue
+        src_type = str(co.get("source_type") or "").strip().lower()
+        co_amt = float(co.get("amount") or 0.0)
+        hay_raw = f"{co.get('reason') or ''} {co.get('notes') or ''}".strip()
+        hay_norm = _norm_bn_orth(hay_raw)
+        if src_type == "cash_sale" or co_amt <= 0 or not hay_norm or _norm_bn_orth("নগদ বিক্রি") in hay_norm:
+            remaining_others.append(co)
+            continue
+
+        hay_stems: set[str] = set()
+        hay_lat_stems: set[str] = set()
+        for hw in re.findall(r"[\u0980-\u09FFA-Za-z0-9]+", unicodedata.normalize("NFC", hay_raw)):
+            for stem in _strip_bn_inflection(hw):
+                sn = _norm_bn_orth(stem)
+                if len(sn) >= 2:
+                    hay_stems.add(sn)
+            lat_hw = _strip_noise_latin(transliterate_bn_to_latin(hw) if BN_CHAR_RE.search(hw) else hw)
+            for lstem in (lat_hw, re.sub(r"(?:er|r)$", "", lat_hw)):
+                if len(lstem) >= 4:
+                    hay_lat_stems.add(lstem)
+
+        scored: List[Tuple[int, Dict[str, Any]]] = []
+        for row, full_bn, dist_bn, dist_lat in cand_meta:
+            pend = float(row.get("pending_amount") or 0.0)
+            if pend <= 0.01:
+                continue
+            score = 0
+            if full_bn and (full_bn in hay_norm or (dist_bn and all(t in hay_stems for t in dist_bn))):
+                score = 2
+            elif any((t in hay_stems) for t in dist_bn if len(t) >= 3 or len(dist_bn) == 1):
+                score = 1
+            elif any(lt in hay_lat_stems for lt in dist_lat):
+                score = 1
+            if score > 0:
+                scored.append((score, row))
+
+        matched_row: Optional[Dict[str, Any]] = None
+        if scored:
+            max_sc = max(sc for sc, _ in scored)
+            top_rows = [r for sc, r in scored if sc == max_sc]
+            if len(top_rows) == 1:
+                matched_row = top_rows[0]
+            else:
+                exact_amt = [r for r in top_rows if abs(float(r.get("pending_amount") or 0.0) - co_amt) <= 1.0]
+                if len(exact_amt) == 1:
+                    matched_row = exact_amt[0]
+
+        if matched_row is None:
+            remaining_others.append(co)
+            continue
+
+        changed = True
+        col_amt = float(matched_row.get("collected_amount") or 0.0)
+        new_co_amt = round(float(matched_row.get("cashed_out_amount") or 0.0) + co_amt, 2)
+        matched_row["cashed_out_amount"] = new_co_amt
+        matched_row["pending_amount"] = round(max(0.0, col_amt - new_co_amt), 2)
+        matched_row.setdefault("cash_outs", []).append({
+            "cash_out_no": co.get("cash_out_no"),
+            "amount": round(co_amt, 2),
+            "reason": co.get("reason"),
+            "match_method": "reason_token_reconciled",
+        })
+
+    if not changed:
+        return data
+
+    cashed_out: List[Dict[str, Any]] = []
+    partially: List[Dict[str, Any]] = []
+    not_cashed: List[Dict[str, Any]] = []
+    total_col = 0.0
+    total_co_col = 0.0
+    total_pend = 0.0
+
+    for row in all_rows:
+        col_v = round(float(row.get("collected_amount") or 0.0), 2)
+        co_v = round(float(row.get("cashed_out_amount") or 0.0), 2)
+        pend_v = round(max(0.0, col_v - co_v), 2)
+        row["cashed_out_amount"] = co_v
+        row["pending_amount"] = pend_v
+        total_col += col_v
+        total_co_col += co_v
+        total_pend += pend_v
+        if co_v <= 0.0:
+            not_cashed.append(row)
+        elif pend_v <= 0.01:
+            cashed_out.append(row)
+        else:
+            partially.append(row)
+
+    sm = out.setdefault("summary", {})
+    sm["customers_collected_count"] = len(all_rows)
+    sm["cashed_out_count"] = len(cashed_out)
+    sm["partially_cashed_out_count"] = len(partially)
+    sm["not_cashed_out_count"] = len(not_cashed)
+    sm["total_collected"] = round(total_col, 2)
+    sm["total_cashed_out_from_collections"] = round(total_co_col, 2)
+    sm["total_pending_cash_out"] = round(total_pend, 2)
+
+    out["cashed_out"] = cashed_out
+    out["partially_cashed_out"] = partially
+    out["not_cashed_out"] = not_cashed
+    out["other_cash_outs"] = remaining_others
+    return out

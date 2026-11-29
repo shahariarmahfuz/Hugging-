@@ -9,7 +9,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from .config import BN_TO_EN_DIGITS, TEST_FIXTURE_NAME_RE
 from .formatter import _to_float_or_none
 from .mcp_client import _get_business_today_date, call_mcp, get_live_catalog
-from .normalizer import _norm_bn_orth, _strip_bn_inflection, resolve_customer_alias
+from .normalizer import (
+    _norm_bn_orth,
+    _strip_bn_inflection,
+    reconcile_collection_cash_out_status,
+    resolve_customer_alias,
+)
 from .reconcile import _STOPWORD_LATIN_TOKENS
 
 _QUOTED_REASON_RE = re.compile(r'["“][^"”]*["”]')
@@ -301,14 +306,24 @@ def _annotate_live_entities_for_model(
         )
     elif (
         _CASH_OUT_MARKER_RE.search(last_nfc)
+        and len(trimmed) >= 2
+        and re.search(r"(?:হয়েছে|হয়েছে|হইছে|করসি|করেছি|নাকি|আছে\s*কি|হল\s*কি|হলো\s*কি)", last_nfc)
+        and not re.search(r"(?:করে\s*দাও|করো|করুন|করেন|দাও|দিন)(?=\s|$|[,.!?])", last_nfc)
+    ):
+        hints.append(
+            "নিয়ম: কোনো কাস্টমারের টাকা ক্যাশ আউট হয়েছে কি না জানতে আগের চ্যাট দেখে উত্তর দেবেন না — "
+            "সবসময় লাইভ get_collection_cash_out_status(date=\"today\") কল করে যাচাই করুন।"
+        )
+    elif (
+        _CASH_OUT_MARKER_RE.search(last_nfc)
         and not matched_custs
         and re.search(r"(?:সকল|সকলের|সব|সবগুলো|সবগুলা|যাদের|কালেকশন|আদায়|আদায়|জমা|বাকি\s*আছে)", last_nfc)
     ):
         try:
             tdate_hint = _get_business_today_date(mcp_url, api_key)
-            co_status = call_mcp("get_collection_cash_out_status", {"target_date": tdate_hint}, mcp_url, api_key)
+            co_status = call_mcp("get_collection_cash_out_status", {"date": tdate_hint}, mcp_url, api_key)
             if co_status.get("ok") and isinstance(co_status.get("data"), dict):
-                st_data = co_status["data"]
+                st_data = reconcile_collection_cash_out_status(co_status["data"])
                 pending_rows = [
                     r for r in ((st_data.get("not_cashed_out") or []) + (st_data.get("partially_cashed_out") or []))
                     if isinstance(r, dict) and str(r.get("customer_name") or "").strip()
