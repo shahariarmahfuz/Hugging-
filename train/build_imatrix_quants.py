@@ -102,11 +102,12 @@ def build_calibration_corpus(
 
 
 def _find_or_build_llama_tools() -> Dict[str, Path]:
-    """Locate or compile llama-quantize, llama-imatrix, llama-bench, and llama-server."""
+    """Locate or download prebuilt llama.cpp binaries (CUDA/Ubuntu x64 in ~15s, saving 25m compile!)."""
     candidates = [
         Path.home() / ".unsloth" / "llama.cpp",
         Path.home() / ".unsloth" / "llama.cpp" / "build" / "bin",
         Path("/opt/llama.cpp"),
+        Path("/tmp/llama_b12760_bin"),
         Path("/tmp/llama.cpp/build/bin"),
         Path("/usr/local/bin"),
     ]
@@ -126,6 +127,60 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
     if all(k in found for k in needed):
         return found
 
+    import tarfile
+    has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
+    bin_dir = Path("/tmp/llama_b12760_bin")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    url = (
+        "https://github.com/ggml-org/llama.cpp/releases/download/b12760/llama-b12760-bin-ubuntu-cuda-12.8-x64.tar.gz"
+        if has_cuda
+        else "https://github.com/ggml-org/llama.cpp/releases/download/b12760/llama-b12760-bin-ubuntu-x64.tar.gz"
+    )
+    tgz = Path("/tmp/llama_b12760_tools.tar.gz")
+    print(f"Downloading prebuilt llama.cpp tools from {url} ...", flush=True)
+    try:
+        urllib.request.urlretrieve(url, tgz)
+        with tarfile.open(tgz, "r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                member.name = os.path.basename(member.name)
+                tf.extract(member, path=bin_dir)
+        tgz.unlink(missing_ok=True)
+        for name in needed:
+            p = bin_dir / name
+            if p.is_file():
+                p.chmod(0o755)
+        if all((bin_dir / n).is_file() for n in needed):
+            # Smoke-test binary shared libs (e.g. libcudart on CUDA build); fallback to CPU tarball if missing
+            test_run = subprocess.run(
+                [str(bin_dir / "llama-quantize"), "--help"],
+                env={**os.environ, "LD_LIBRARY_PATH": f"{bin_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"},
+                capture_output=True,
+            )
+            if test_run.returncode == 0:
+                return {n: bin_dir / n for n in needed}
+    except Exception as exc:
+        print(f"[WARN] Prebuilt download/extract failed ({exc}); trying fallback...", flush=True)
+
+    if has_cuda:
+        cpu_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12760/llama-b12760-bin-ubuntu-x64.tar.gz"
+        try:
+            urllib.request.urlretrieve(cpu_url, tgz)
+            with tarfile.open(tgz, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.isfile():
+                        member.name = os.path.basename(member.name)
+                        tf.extract(member, path=bin_dir)
+            tgz.unlink(missing_ok=True)
+            for name in needed:
+                if (bin_dir / name).is_file():
+                    (bin_dir / name).chmod(0o755)
+            if all((bin_dir / n).is_file() for n in needed):
+                return {n: bin_dir / n for n in needed}
+        except Exception:
+            pass
+
     ensure_gguf_build_deps()
     repo_dir = Path("/tmp/llama_cpp_imatrix")
     if not (repo_dir / ".git").is_dir():
@@ -133,22 +188,19 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
             ["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(repo_dir)],
             check=True,
         )
-    has_cuda = shutil.which("nvcc") is not None
     build_dir = repo_dir / "build"
-    cmake_cmd = [
-        "cmake", "-S", str(repo_dir), "-B", str(build_dir),
-        "-DCMAKE_BUILD_TYPE=Release",
-        f"-DGGML_CUDA={'ON' if has_cuda else 'OFF'}",
-        "-DLLAMA_CURL=OFF",
-    ]
-    subprocess.run(cmake_cmd, check=True)
-    jobs = str(max(2, os.cpu_count() or 2))
     subprocess.run(
-        ["cmake", "--build", str(build_dir), "--target", *needed, "-j", jobs],
+        [
+            "cmake", "-S", str(repo_dir), "-B", str(build_dir),
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DGGML_CUDA={'ON' if shutil.which('nvcc') else 'OFF'}",
+            "-DLLAMA_CURL=OFF",
+        ],
         check=True,
     )
-    bin_dir = build_dir / "bin"
-    return {name: bin_dir / name for name in needed}
+    jobs = str(max(2, os.cpu_count() or 2))
+    subprocess.run(["cmake", "--build", str(build_dir), "--target", *needed, "-j", jobs], check=True)
+    return {name: build_dir / "bin" / name for name in needed}
 
 
 def _ensure_f16_gguf(
@@ -211,7 +263,7 @@ def _ensure_f16_gguf(
 
 
 def _bench_cpu_gguf(bench_bin: Path, gguf_path: Path, threads: int = 4) -> Dict[str, Any]:
-    """Run llama-bench on pure CPU (-ngl 0) measuring pp512 and tg64 tok/s."""
+    """Run fast llama-bench on pure CPU (-ngl 0) measuring pp256 and tg48 tok/s."""
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = f"{bench_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
     cmd = [
@@ -219,9 +271,9 @@ def _bench_cpu_gguf(bench_bin: Path, gguf_path: Path, threads: int = 4) -> Dict[
         "-m", str(gguf_path),
         "-ngl", "0",
         "-t", str(threads),
-        "-p", "512",
-        "-n", "64",
-        "-r", "2",
+        "-p", "256",
+        "-n", "48",
+        "-r", "1",
         "-o", "json",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, env=env, check=True)
@@ -230,8 +282,8 @@ def _bench_cpu_gguf(bench_bin: Path, gguf_path: Path, threads: int = 4) -> Dict[
     tg = next((r for r in rows if r.get("n_gen", 0) > 0), {})
     return {
         "cpu_threads": threads,
-        "pp512_tok_s": round(float(pp.get("avg_ts") or 0.0), 2),
-        "tg64_tok_s": round(float(tg.get("avg_ts") or 0.0), 2),
+        "pp256_tok_s": round(float(pp.get("avg_ts") or 0.0), 2),
+        "tg48_tok_s": round(float(tg.get("avg_ts") or 0.0), 2),
         "size_gib": round(gguf_path.stat().st_size / (1024 ** 3), 3),
     }
 
@@ -397,14 +449,14 @@ def main() -> int:
         imatrix_bin = tools["llama-imatrix"]
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = f"{imatrix_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
-        has_cuda = shutil.which("nvcc") is not None
+        has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
         cmd = [
             str(imatrix_bin),
             "-m", str(f16_gguf),
             "-f", str(calib_txt),
             "-o", str(imatrix_file),
             "-c", "2048",
-            "--chunks", "120",
+            "--chunks", "64",
             "-ngl", "99" if has_cuda else "0",
             "-t", str(max(2, os.cpu_count() or 2)),
         ]
@@ -416,7 +468,7 @@ def main() -> int:
     env["LD_LIBRARY_PATH"] = f"{quant_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
 
     results: List[Dict[str, Any]] = []
-    has_cuda = shutil.which("nvcc") is not None
+    has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
     for q in args.quants:
         q_low = q.strip().lower()
         use_imatrix = q_low in ("q3_k_m", "iq4_xs", "q3_k_l", "iq3_m")
@@ -459,7 +511,7 @@ def main() -> int:
                 path_in_repo=gf.name,
                 repo_id=args.push_to_hub.strip(),
                 repo_type="model",
-                commit_message=f"Upload {gf.name} ({row['tool_args_accuracy']} args acc, {row['tg64_tok_s']} tg tok/s)",
+                commit_message=f"Upload {gf.name} ({row['tool_args_accuracy']} args acc, {row['tg48_tok_s']} tg tok/s)",
             )
     return 0
 
