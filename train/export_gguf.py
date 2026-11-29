@@ -42,6 +42,58 @@ def ensure_gguf_build_deps() -> None:
         )
 
 
+_PRUNED_QWEN35_VOCAB_HASH = "d9e800a7297095ffa287548c5c5bef8b102cdeab24b831872515efa205705f1d"
+
+
+def _patch_llama_cpp_pruned_qwen35() -> None:
+    """Register pruned Qwen3.5 text-only BPE pretokenizer hash in Unsloth's llama.cpp converter."""
+    base_py = Path.home() / ".unsloth" / "llama.cpp" / "conversion" / "base.py"
+    if not base_py.is_file():
+        return
+    txt = base_py.read_text(encoding="utf-8", errors="replace")
+    if _PRUNED_QWEN35_VOCAB_HASH in txt:
+        return
+    anchor = '            res = "qwen35"'
+    if anchor in txt:
+        txt = txt.replace(
+            anchor,
+            anchor
+            + f'\n        if chkhsh == "{_PRUNED_QWEN35_VOCAB_HASH}":\n'
+            + '            res = "qwen35"',
+            1,
+        )
+        base_py.write_text(txt, encoding="utf-8")
+
+
+def _convert_and_quantize_no_mtp(out_dir: Path, quants: List[str]) -> List[Path]:
+    """Fallback conversion for pruned text-only Qwen3.5 (no MTP tensors) using --no-mtp + llama-quantize."""
+    llama_root = Path.home() / ".unsloth" / "llama.cpp"
+    conv_py = llama_root / "unsloth_convert_hf_to_gguf.py"
+    quant_bin = llama_root / "llama-quantize"
+    if not conv_py.is_file() or not quant_bin.is_file():
+        raise FileNotFoundError(f"Expected llama.cpp converter/quantizer under {llama_root}")
+
+    _patch_llama_cpp_pruned_qwen35()
+    f16_path = out_dir / "next-egg-qwen35-4b-f16.gguf"
+    if not f16_path.is_file():
+        subprocess.run(
+            ["python3", "-u", str(conv_py), str(out_dir), "--outfile", str(f16_path), "--outtype", "f16", "--no-mtp"],
+            check=True,
+        )
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = f"{llama_root}:{env.get('LD_LIBRARY_PATH', '')}"
+    generated: List[Path] = []
+    for q in quants:
+        q_low = q.strip().lower()
+        q_path = out_dir / f"next-egg-qwen35-4b-{q_low}.gguf"
+        if not q_path.is_file():
+            subprocess.run([str(quant_bin), str(f16_path), str(q_path), q_low.upper()], env=env, check=True)
+        generated.append(q_path)
+    if f16_path.is_file() and all(g != f16_path for g in generated):
+        f16_path.unlink()
+    return generated
+
+
 def main() -> int:
     load_hf_env()
 
@@ -117,15 +169,23 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     quant_arg = quants if len(quants) > 1 else quants[0]
     print(f"Exporting GGUF ({quants}) to {args.out_dir} ...")
-    model.save_pretrained_gguf(
-        str(args.out_dir),
-        tokenizer,
-        quantization_method=quant_arg,
-        max_shard_size="2GB",
-        maximum_memory_usage=0.55,
-    )
+    _patch_llama_cpp_pruned_qwen35()
+    try:
+        model.save_pretrained_gguf(
+            str(args.out_dir),
+            tokenizer,
+            quantization_method=quant_arg,
+            max_shard_size="2GB",
+            maximum_memory_usage=0.55,
+        )
+    except Exception as exc:
+        print(f"[WARN] Standard save_pretrained_gguf failed ({exc}); running --no-mtp pruned Qwen3.5 GGUF fallback ...")
+        _convert_and_quantize_no_mtp(args.out_dir, quants)
 
-    gguf_files = sorted(args.out_dir.rglob("*.gguf"))
+    gguf_files = sorted(
+        gf for gf in args.out_dir.rglob("*.gguf")
+        if "-f16.gguf" not in gf.name.lower() or any(q.lower() == "f16" for q in quants)
+    )
     assert gguf_files, f"No .gguf file generated inside {args.out_dir}"
     for gf in gguf_files:
         size_gb = gf.stat().st_size / (1024 ** 3)

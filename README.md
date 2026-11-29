@@ -25,10 +25,16 @@
 - **লাইভ চেকপয়েন্ট ও ফাইনাল LoRA ব্যাকআপ:** `Shahariar6566/next-egg-qwen35-4b-checkpoints`
 - **এক্সপোর্ট করা GGUF মডেল:** `Shahariar6566/next-egg-qwen35-4b-gguf`
 
-## বর্তমান ট্রেনিং অগ্রগতি (Colab T4 সেশন ১)
-- **১ম ইপক সম্পন্ন (`step 180/360`, `epoch=1.0`):** `train_loss=0.003274` (`grad_norm=0.1723`), অদেখা ১৬-টুল **`eval_loss=0.008513`** (`step 60: 0.0492 -> step 120: 0.0169 -> step 180: 0.008513`)
-- **HF Hub-এ সংরক্ষিত ব্যাকআপ:** `checkpoint-160`, `checkpoint-180`, `latest_checkpoint.json` এবং স্থায়ী ট্যাগ `step-120-eval-0.0169`, `epoch-1-step-180-eval-0.0085`
-- **অটো-রিজিউম:** নতুন Colab T4 সেশনে `bridge` কানেক্ট করে `train_qwen35_4b.py` চালালেই স্বয়ংক্রিয়ভাবে `checkpoint-180` থেকে ২য় ইপক (`181 -> 360`) শুরু হবে।
+## প্রোডাকশন ট্রেনিং, ইভ্যালুয়েশন ও ডিপ্লয়মেন্ট (সম্পন্ন)
+- **১ম ইপক (`checkpoint-180`, প্রোডাকশন মডেল হিসেবে নির্বাচিত):**
+  - `eval_loss = 0.008513` (`step 60: 0.0492 -> step 120: 0.0169 -> step 180: 0.008513`)
+  - অদেখা `test_eval.jsonl` (৬০টি প্রম্পট): **`96.43%`** tool-name (`54/56`), **`91.07%`** tool-args (`51/56`), **`100%`** restraint (`4/4`), **`95.83%`** non-think (`46/48`), **`75.0%`** think (`9/12`) — বিস্তারিত `schemas/eval_report_180.json`
+- **Stage-2 OOD পোলিশ (`polish_180`, ৬১ স্টেপ — রেফারেন্স আর্কাইভ `final_lora_polish`):**
+  - `dataset/train_ood_polish.jsonl` (`482` উদাহরণ) দিয়ে টার্গেটেড OOD ফিক্সে `16/16` (`100%`) OOD প্রোব পাস করলেও `test_eval` আর্গুমেন্ট অ্যাকুরেসি `91.07% -> 85.71%` (`think` ড্রিফট) নামায় জিরো-ড্রিফট **`checkpoint-180`** ফাইনাল GGUF-এ লক করা হয়েছে, আর OOD সেফগার্ড (`missing_sale_price`, `kalke -> yesterday`, `pay_full`) Space ইনফারেন্স সার্ভারে যোগ করা হয়েছে (`schemas/eval_report_polish.json`)।
+- **GGUF এক্সপোর্ট (`Shahariar6566/next-egg-qwen35-4b-gguf`):**
+  - `next-egg-qwen35-4b-q4_k_m.gguf` (**`2.315 GiB`**) — Hugging Face Space-এ ডিফল্ট লাইভ
+  - `next-egg-qwen35-4b-q6_k.gguf` (**`2.988 GiB`**) — উচ্চতর বাংলা বানান ও সংখ্যা নির্ভুলতার জন্য প্রস্তুত
+- **লাইভ Hugging Face Space:** [Shahariar6566/qwen-chat](https://shahariar6566-qwen-chat.hf.space/ai/) (`cpu-basic` 16 GB RAM, `-c 8192`, `Q8_0` KV cache, `/api/v1/mcp?profile=slm` + যেকোনো এক্সটার্নাল `next_egg` সার্ভারে MCP সংযোগযোগ্য)
 
 ## দ্রুত চালানোর কমান্ড (Colab T4)
 ```bash
@@ -42,9 +48,9 @@ python3 bridge/colab_bridge_client.py start-job setup "bash train/setup_colab.sh
 # ৩. ফাইন-টিউনিং (প্রতি ২০ স্টেপে async HF Hub ব্যাকআপ ও ডিসকানেক্ট হলে অটো-রিজিউম)
 python3 bridge/colab_bridge_client.py start-job train "python3 -u train/train_qwen35_4b.py --epochs 2 --save-steps 20 --eval-steps 60 --eval-max-samples 40 --max-seq-len 6144" --cwd /content/next_egg_train
 
-# ৪. ইভ্যালুয়েশন ও Q4_K_M GGUF এক্সপোর্ট + HF Hub আপলোড
+# ৪. ইভ্যালুয়েশন ও Q4_K_M + Q6_K GGUF এক্সপোর্ট + HF Hub আপলোড
 python3 bridge/colab_bridge_client.py start-job eval "python3 -u train/eval_tool_calling.py" --cwd /content/next_egg_train
-python3 bridge/colab_bridge_client.py start-job export "python3 -u train/export_gguf.py --quant q4_k_m" --cwd /content/next_egg_train
+python3 bridge/colab_bridge_client.py start-job export "python3 -u train/export_gguf.py --quants q4_k_m q6_k" --cwd /content/next_egg_train
 ```
 
 *নোট: নিরাপত্তার জন্য `.hf.env`, `.bridge.env` ও ওজন ফাইল `.gitignore`-এ বাদ রাখা হয়েছে; কোনো টোকেন GitHub রেপোতে রাখা হয়নি।*

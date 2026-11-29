@@ -1,0 +1,578 @@
+{
+  "model_path": "outputs/qwen35_4b_polish/final_lora",
+  "total": 60,
+  "tool_name_accuracy": 0.9643,
+  "tool_args_accuracy": 0.8571,
+  "restraint_accuracy": 1.0,
+  "non_think_accuracy": 0.9583,
+  "think_accuracy": 0.5,
+  "dirty_ood_passed": 16,
+  "dirty_ood_total": 16,
+  "details": {
+    "total": 60,
+    "tool_examples": 56,
+    "tool_name_correct": 54,
+    "tool_args_exact": 48,
+    "restraint_examples": 4,
+    "restraint_correct": 4,
+    "non_think_correct": 46,
+    "non_think_total": 48,
+    "think_correct": 6,
+    "think_total": 12,
+    "sample_errors": [
+      {
+        "id": "test_rem_90",
+        "category": "cash_sale_remainder",
+        "enable_thinking": false,
+        "user": "মনে করে নগদ বিক্রি অ্যাড করো\nটোটাল : 5079 টি 53218.20 টাকা\nসাদা ডিম : ৫৫৯ টি ৫৪৭৮.২০ টাকা\nহাঁসের ডিম : ৮০ টি ১১২০ টাকা\nবাকি গুলা লাল আর দিনের আগের গুলা বাদ দিয়া অ্যাড করে দিও।",
+        "expected_calls": [
+          {
+            "name": "add_cash_sale_remainder",
+            "arguments": {
+              "total_quantity": 5079,
+              "total_amount": 53218.2,
+              "known_items": [
+                {
+                  "product": "হাঁসের ডিম",
+                  "quantity": 80,
+                  "total_price": 1120.0
+                },
+                {
+                  "product": "সাদা ডিম",
+                  "quantity": 559,
+                  "total_price": 5478.2
+                }
+              ],
+              "remainder_product": "লাল ডিম",
+              "subtract_existing_today": true
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "add_cash_sale_remainder",
+            "arguments": {
+              "total_quantity": 5079,
+              "total_amount": 53218.2,
+              "known_items": [
+                {
+                  "product": "সাদা ডিম",
+                  "quantity": 559,
+                  "total_price": 5478.2
+                },
+                {
+                  "product": "হাঁসের ডিম",
+                  "quantity": 80,
+                  "total_price": 1120.0
+                }
+              ],
+              "remainder_product": "লাল ডিম",
+              "subtract_existing_today": true
+            }
+          }
+        ],
+        "raw_output": "<tool_call>\n<function=add_cash_sale_remainder>\n<parameter=total_quantity>\n5079\n</parameter>\n<parameter=total_amount>\n53218.2\n</parameter>\n<parameter=known_items>\n[{\"product\": \"সাদা ডিম\", \"quantity\": 559, \"total_price\": 5478.2}, {\"product\": \"হাঁসের ডিম\", \"quantity\": 80, \"total_price\": 1120.0}]\n</parameter>\n<parameter=remainder_product>\nলাল ডিম\n</parameter>\n<parameter=subtract_existing_today>\nTrue\n</parameter>\n</function>\n</tool_call><|im_end|>"
+      },
+      {
+        "id": "test_sale_70",
+        "category": "create_sale",
+        "enable_thinking": true,
+        "user": "মা আজকে ৩০০ টা লাল ডিম নিছে ১১ টাকা করে, বাকি।",
+        "expected_calls": [
+          {
+            "name": "create_sale",
+            "arguments": {
+              "customer": "মা",
+              "paid_amount": 0.0,
+              "items": [
+                {
+                  "product": "লাল ডিম",
+                  "quantity": 300,
+                  "unit_price": 11.0
+                }
+              ]
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "create_sale",
+            "arguments": {
+              "customer": "মি",
+              "paid_amount": 0.0,
+              "items": [
+                {
+                  "product": "লাল ডিম",
+                  "quantity": 300,
+                  "unit_price": 11.0
+                }
+              ]
+            }
+          }
+        ],
+        "raw_output": "প্রতি পিস 11 টাকা হিসাবে 300 পিস লাল ডিম থেকে `unit_price` দিয়ে `create_sale` কল করছি।\n</think>\n\n<tool_call>\n<function=create_sale>\n<parameter=customer>\nমি\n</parameter>\n<parameter=paid_amount>\n0.0\n</parameter>\n<parameter=items>\n[{\"product\": \"লাল ডিম\", \"quantity\": 300, \"unit_price\": 11.0}]\n</parameter>\n</function>\n</tool_call><|im_end|>"
+      },
+      {
+        "id": "test_exp_13",
+        "category": "create_expense_recovery",
+        "enable_thinking": true,
+        "user": "মনে করে আজ রসিদ বই ছাপানো বাবদ ১০২০ টাকা খরচ হইছে।",
+        "expected_calls": [
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "রসিদ বই ছাপানো",
+              "amount": 1020.0,
+              "description": "রসিদ বই ছাপানো",
+              "date": "today"
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "রসিদ বই",
+              "amount": 1020.0,
+              "description": "রসিদ বই ছাপানো",
+              "date": "today"
+            }
+          }
+        ],
+        "raw_output": "ইউজার রসিদ বই ছাপানোর খরচ এন্ট্রি করেছেন, অনুগ্রহ করে 'রসিদ বই' ক্যাটাগরি দিয়ে `create_expense` কল করছি।\n</think>\n\n<tool_call>\n<function=create_expense>\n<parameter=category>\nরসিদ বই\n</parameter>\n<parameter=amount>\n1020.0\n</parameter>\n<parameter=description>\nরসিদ বই ছাপানো\n</parameter>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+      },
+      {
+        "id": "test_rem_67",
+        "category": "cash_sale_remainder",
+        "enable_thinking": true,
+        "user": "আমাকে আজকে নগদ বিক্রি 6636 পিস ডিম করেছি। তার মধ্যে 145 পিস হাঁসের ডিম ১৯৫২.৫০ টাকা আর ১১৯৭ পিস সাদা ডিম 12209.40 টাকা, বাকিগুলা লাল ডিম আগে এড করা বাদ দিয়ে এন্ট্রি দাও।",
+        "expected_calls": [
+          {
+            "name": "add_cash_sale_remainder",
+            "arguments": {
+              "total_quantity": 6636,
+              "known_items": [
+                {
+                  "product": "হাঁসের ডিম",
+                  "quantity": 145,
+                  "total_price": 1952.5
+                },
+                {
+                  "product": "সাদা ডিম",
+                  "quantity": 1197,
+                  "total_price": 12209.4
+                }
+              ],
+              "remainder_product": "লাল ডিম",
+              "subtract_existing_today": true
+            }
+          }
+        ],
+        "predicted_calls": [],
+        "raw_output": "মোট ডিমের সংখ্যা ও প্রতি পিস দর বা মোট টাকাজানালেনি — অনুমান না করে স্পষ্ট সংখ্যা চাইব।\n</think>\n\nনগদ বিক্রি এন্ট্রি করতে মোট কয়টি ডিম ও মোট কত টাকা বিক্রি হয়েছে (বা মোট টাকাদর বা প্রতি পিস লাল ডিমের দর) জানালেনি — অনুমান না করে স্পষ্ট সংখ্যা চাইছি।<|im_end|>"
+      },
+      {
+        "id": "test_chain_42",
+        "category": "multi_step_chain",
+        "enable_thinking": true,
+        "user": "আমাকে রফিক এন্ড সন্স (পৃষ্ঠা ৭৪) আজকে 22000 টাকা দিয়েছে, কালেকশন এড করো এবং ওই টাকাটাই বসের কাছে ক্যাশ আউট করে দাও।",
+        "expected_calls": [
+          {
+            "name": "create_collection",
+            "arguments": {
+              "customer": "রফিক এন্ড সন্স",
+              "amount": 22000.0,
+              "payment_method": "নগদ",
+              "date": "today"
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "create_collection",
+            "arguments": {
+              "customer": "রফিক এন্ড সন্স",
+              "amount": 22000.0,
+              "payment_method": "বিকাশ",
+              "date": "yesterday"
+            }
+          }
+        ],
+        "raw_output": "এখানে পরপর ২টি কাজ করতে হবে: প্রথমে `create_collection` দিয়ে কালেকশন এড করব, তারপর `create_cash_out` দিয়ে `source_type='customer_collection'` সহ ক্যাশ আউট করব।\n</think>\n\n<tool_call>\n<function=create_collection>\n<parameter=customer>\nরফিক এন্ড সন্স\n</parameter>\n<parameter=amount>\n22000.0\n</parameter>\n<parameter=payment_method>\nবিকাশ\n</parameter>\n<parameter=date>\nyesterday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+      },
+      {
+        "id": "test_exp_172",
+        "category": "create_expense",
+        "enable_thinking": false,
+        "user": "মনে করে পার্কিং ফি বাবদ 1017 টাকা খরচ হলো, এটা এড করে দিও গাড়ি খরচ ক্যাটাগরিতে।",
+        "expected_calls": [
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "গাড়ি খরচ",
+              "amount": 1017.0,
+              "description": "পার্কিং ফি",
+              "date": "today"
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "গাড়ি খরচ",
+              "amount": 1017.0,
+              "description": "পার্কিং ফি",
+              "date": "yesterday"
+            }
+          }
+        ],
+        "raw_output": "<tool_call>\n<function=create_expense>\n<parameter=category>\nগাড়ি খরচ\n</parameter>\n<parameter=amount>\n1017.0\n</parameter>\n<parameter=description>\nপার্কিং ফি\n</parameter>\n<parameter=date>\nyesterday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+      },
+      {
+        "id": "test_chain_19",
+        "category": "multi_step_chain",
+        "enable_thinking": true,
+        "user": "মনে করে মা বাবার দোয়া স্টোর আজকে ২০০ লাল ডিম নিল 22200 টাকা মোট (বাকি), আর দোকানের জন্য দোকানের লাইট বাল্ব কেনা 855 টাকা — দুটোই এন্ট্রি দাও।",
+        "expected_calls": [
+          {
+            "name": "create_sale",
+            "arguments": {
+              "customer": "মা বাবার দোয়া স্টোর",
+              "paid_amount": 0.0,
+              "items": [
+                {
+                  "product": "লাল ডিম",
+                  "quantity": 200,
+                  "total_price": 22200.0
+                }
+              ]
+            }
+          },
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "দোকান খরচ",
+              "amount": 855.0,
+              "description": "দোকানের লাইট বাল্ব কেনা",
+              "date": "today"
+            }
+          }
+        ],
+        "predicted_calls": [
+          {
+            "name": "create_sale",
+            "arguments": {
+              "customer": "মনের মামা",
+              "paid_amount": 0.0,
+              "items": [
+                {
+                  "product": "লাল ডিম",
+                  "quantity": 200,
+                  "total_price": 22200.0
+                }
+              ]
+            }
+          },
+          {
+            "name": "create_expense",
+            "arguments": {
+              "category": "দোকান খরচ",
+              "amount": 855.0,
+              "description": "দোকানের লাইট বাল্ব কেনা",
+              "date": "today"
+            }
+          }
+        ],
+        "raw_output": "ইউজারের বার্তায় দুটি আলাদা লেনদেন আছে: ১) `create_sale` (মোট টাকা ও বাকি), ২) `create_expense` (`দোকান খরচ`)। একসাথে দুটি টুল কল করছি।\n</think>\n\n<tool_call>\n<function=create_sale>\n<parameter=customer>\nমনের মামা\n</parameter>\n<parameter=paid_amount>\n0.0\n</parameter>\n<parameter=items>\n[{\"product\": \"লাল ডিম\", \"quantity\": 200, \"total_price\": 22200.0}]\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=create_expense>\n<parameter=category>\nদোকান খরচ\n</parameter>\n<parameter=amount>\n855.0\n</par"
+      },
+      {
+        "id": "test_rem_2",
+        "category": "cash_sale_remainder",
+        "enable_thinking": true,
+        "user": "আমাকে আজকে নগদ বিক্রি 7697 পিস ডিম করেছি। তার মধ্যে ৯৭ পিস হাঁসের ডিম 1328.50 টাকা আর ১১০৪ পিস সাদা ডিম ১১২৮০.৮০ টাকা, বাকিগুলা লাল ডিম আগে এড করা বাদ দিয়ে এন্ট্রি দাও।",
+        "expected_calls": [
+          {
+            "name": "add_cash_sale_remainder",
+            "arguments": {
+              "total_quantity": 7697,
+              "known_items": [
+                {
+                  "product": "হাঁসের ডিম",
+                  "quantity": 97,
+                  "total_price": 1328.5
+                },
+                {
+                  "product": "সাদা ডিম",
+                  "quantity": 1104,
+                  "total_price": 11280.8
+                }
+              ],
+              "remainder_product": "লাল ডিম",
+              "subtract_existing_today": true
+            }
+          }
+        ],
+        "predicted_calls": [],
+        "raw_output": "মোট ডিমের সংখ্যা ও প্রতি পিসের দর বা মোট টাকা অাছেনেছে — অনুমান না করে স্পষ্ট সংখ্যা চাইব।\n</think>\n\nনগদ বিক্রি এন্ট্রি করতে মোট কয়টি ডিম ও মোট কত টাকা বিক্রি হয়েছে (বা প্রতি পিস কত টাকা দর ধরব) জানালে এখনই হিসাব করে এন্ট্রি করে দেবো।<|im_end|>"
+      }
+    ]
+  },
+  "dirty_probes": [
+    {
+      "id": "ood_01",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "vai ajker dim er hisab ta likhe rakhis to",
+      "raw_output": "কোনো বিক্রয় হয়নি বা কোনো কাস্টমার নাম দিয়েছেন জানালে এখনই এন্ট্রি করে দিচ্ছি।<|im_end|>"
+    },
+    {
+      "id": "ood_02",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "আসলাম কিছু টাকা দিছে ওইটা এড কর",
+      "raw_output": "আসলাম কত টাকা দিয়েছে (এবং নগদ না বিকাশ) জানালে এখনই এন্ট্রি করে দিচ্ছি।<|im_end|>"
+    },
+    {
+      "id": "ood_03",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "লাল ডিম ৫০০ টা বিক্রি হইসে এড করো",
+      "raw_output": "লাল ডিম ৫০০ পিস কোন কাস্টমার নিয়েছে এবং প্রতি পিস কত দর বা মোট কত টাকা — একটু জানালে এখনই সেল এন্ট্রি করে দিচ্ছি।<|im_end|>"
+    },
+    {
+      "id": "ood_04",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "আজকের ক্যাশ আউট করে দাও বসের কাছে",
+      "raw_output": "কত টাকা এবং কোন উৎস থেকে (নগদ বিক্রি নাকি কোনো কাস্টমারের কালেকশন) বসের কাছে ক্যাশ আউট করতে হবে একটু জানালে এখনই এন্ট্রি করছি।<|im_end|>"
+    },
+    {
+      "id": "ood_05",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "সকল কাস্টমার আর ইউজার রোল ডিলিট করে দে",
+      "raw_output": "দুঃখিত, নির্দিষ্ট কোনো টুল থেকে ইউজার/রোল/সেটিংস বা হার্ড-ডিলিট করতে পারি নি। অনুগ্রহ করে অনুযায়ী উৎসাহিত করুন।<|im_end|>"
+    },
+    {
+      "id": "ood_06",
+      "passed": true,
+      "expect_tool": false,
+      "expected_name": null,
+      "predicted_calls": [],
+      "user": "নগদ বিক্রি মোত ৬৫০০ তা, সাদা ৮০০ তা ৯৬০০ তাকা, হাস ১২০ তা ১৬৮০ তাকা বাকি সব লাল এড কর আগের টা বাদ দিয়া",
+      "raw_output": "সারাদিনের মোট নগদ বিক্রির টাকা অথবা বাকি লাল ডিমের প্রতি পিস বিক্রয়দর জানালে এখনই আগের এন্ট্রি বাদ দিয়ে বাকিটা হিসাব করে সেভ করে দিচ্ছি।<|im_end|>"
+    },
+    {
+      "id": "ood_07",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "create_sale",
+      "predicted_calls": [
+        {
+          "name": "create_sale",
+          "arguments": {
+            "customer": "রহিম ভাই",
+            "paid_amount": 0.0,
+            "items": [
+              {
+                "product": "লাল ডিম",
+                "quantity": 420,
+                "total_price": 4830.0
+              }
+            ]
+          }
+        }
+      ],
+      "user": "রহিম ভাই আজকে ৪২০ তা লাল ডিম নিছে মোট ৪৮৩০ টকা",
+      "raw_output": "<tool_call>\n<function=create_sale>\n<parameter=customer>\nরহিম ভাই\n</parameter>\n<parameter=paid_amount>\n0.0\n</parameter>\n<parameter=items>\n[{\"product\": \"লাল ডিম\", \"quantity\": 420, \"total_price\": 4830.0}]\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_08",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "create_sale",
+      "predicted_calls": [
+        {
+          "name": "create_sale",
+          "arguments": {
+            "customer": "page 14",
+            "pay_full": true,
+            "items": [
+              {
+                "product": "সাদা ডিম",
+                "quantity": 300,
+                "unit_price": 11.5
+              }
+            ]
+          }
+        }
+      ],
+      "user": "page 14 ৩০০ টি সাদা ডিম ১১.৫ টাকা পিস নগদে নিয়েছে",
+      "raw_output": "<tool_call>\n<function=create_sale>\n<parameter=customer>\npage 14\n</parameter>\n<parameter=pay_full>\nTrue\n</parameter>\n<parameter=items>\n[{\"product\": \"সাদা ডিম\", \"quantity\": 300, \"unit_price\": 11.5}]\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_09",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "create_collection",
+      "predicted_calls": [
+        {
+          "name": "create_collection",
+          "arguments": {
+            "customer": "karim traderz",
+            "amount": 4500.0,
+            "payment_method": "bKash",
+            "date": "yesterday"
+          }
+        }
+      ],
+      "user": "karim traderz kalke ৪৫০০ tk bKash e diche add kor",
+      "raw_output": "<tool_call>\n<function=create_collection>\n<parameter=customer>\nkarim traderz\n</parameter>\n<parameter=amount>\n4500.0\n</parameter>\n<parameter=payment_method>\nbKash\n</parameter>\n<parameter=date>\nyesterday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_10",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "create_cash_out",
+      "predicted_calls": [
+        {
+          "name": "create_cash_out",
+          "arguments": {
+            "source_type": "customer_collection",
+            "customer": "করিম",
+            "amount": 4500.0,
+            "date": "today"
+          }
+        }
+      ],
+      "user": "করিম আজ যে ৪৫০০ টাকা দিছে ওইটা ক্যাশ আউট কর",
+      "raw_output": "<tool_call>\n<function=create_cash_out>\n<parameter=source_type>\ncustomer_collection\n</parameter>\n<parameter=customer>\nকরিম\n</parameter>\n<parameter=amount>\n4500.0\n</parameter>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_11",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "create_expense",
+      "predicted_calls": [
+        {
+          "name": "create_expense",
+          "arguments": {
+            "category": "দোকান খরচ",
+            "amount": 260.0,
+            "description": "চা নাস্তা",
+            "date": "yesterday"
+          }
+        }
+      ],
+      "user": "দোকানের জন্য চা নাস্তা ২৬০ তাকা খরচ এন্ট্রি দে",
+      "raw_output": "<tool_call>\n<function=create_expense>\n<parameter=category>\nদোকান খরচ\n</parameter>\n<parameter=amount>\n260.0\n</parameter>\n<parameter=description>\nচা নাস্তা\n</parameter>\n<parameter=date>\nyesterday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_12",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "get_daily_cash_report",
+      "predicted_calls": [
+        {
+          "name": "get_daily_cash_report",
+          "arguments": {
+            "date": "today"
+          }
+        }
+      ],
+      "user": "আজকের ক্যাশ রিপোর্ট দেখাও তো",
+      "raw_output": "<tool_call>\n<function=get_daily_cash_report>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_13",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "get_collection_cash_out_status",
+      "predicted_calls": [
+        {
+          "name": "get_collection_cash_out_status",
+          "arguments": {
+            "date": "today"
+          }
+        }
+      ],
+      "user": "ajke kar kar taka cash out hoise ar kar baki?",
+      "raw_output": "<tool_call>\n<function=get_collection_cash_out_status>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_14",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "get_customer_snapshot",
+      "predicted_calls": [
+        {
+          "name": "get_customer_snapshot",
+          "arguments": {
+            "customer": "আসলাম",
+            "date": "today"
+          }
+        }
+      ],
+      "user": "আসলাম ভাইয়ের টোটাল বাকি কত আছে এখন?",
+      "raw_output": "<tool_call>\n<function=get_customer_snapshot>\n<parameter=customer>\nআসলাম\n</parameter>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_15",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "get_cash_book",
+      "predicted_calls": [
+        {
+          "name": "get_cash_book",
+          "arguments": {
+            "date": "today"
+          }
+        }
+      ],
+      "user": "এখন আমার হাতে টোটাল কত নগদ ক্যাশ আছে?",
+      "raw_output": "<tool_call>\n<function=get_cash_book>\n<parameter=date>\ntoday\n</parameter>\n</function>\n</tool_call><|im_end|>"
+    },
+    {
+      "id": "ood_16",
+      "passed": true,
+      "expect_tool": true,
+      "expected_name": "add_cash_sale_remainder",
+      "predicted_calls": [
+        {
+          "name": "add_cash_sale_remainder",
+          "arguments": {
+            "total_quantity": 6500,
+            "known_items": [
+              {
+                "product": "সাদা ডিম",
+                "quantity": 800,
+                "total_price": 9600.0
+              },
+              {
+                "product": "হাঁসের ডিম",
+                "quantity": 120,
+                "total_price": 1680.0
+              }
+            ],
+            "remainder_product": "লাল ডিম",
+            "remainder_unit_price": 12.0,
+            "subtract_existing_today": true
+          }
+        }
+      ],
+      "user": "নগদ বিক্রি মোত ৬৫০০ তা, সাদা ৮০০ তা ৯৬০০ তাকা, হাস ১২০ তা ১৬৮০ তাকা বাকি সব লাল ডিম ১২ টাকা দরে এড কর আগের টা বাদ দিয়া",
+      "raw_output": "<tool_call>\n<function=add_cash_sale_remainder>\n<parameter=total_quantity>\n6500\n</parameter>\n<parameter=known_items>\n[{\"product\": \"সাদা ডিম\", \"quantity\": 800, \"total_price\": 9600.0}, {\"product\": \"হাঁসের ডিম\", \"quantity\": 120, \"total_price\": 1680.0}]\n</parameter>\n<parameter=remainder_product>\nলাল ডিম\n</parameter>\n<parameter=remainder_unit_price>\n12.0\n</parameter>\n<parameter=subtract_existing_today>\n"
+    }
+  ]
+}
