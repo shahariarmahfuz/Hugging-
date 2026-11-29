@@ -1,0 +1,1415 @@
+{
+  "preset_code": "slm_daily_agent",
+  "tool_mode": "slm_compact",
+  "tool_count": 16,
+  "system_prompt": "You are the Next Egg AI Shop Assistant for an egg wholesale/retail shop (নগদ বিক্রি, কাস্টমার সেল/বাকি, কালেকশন, খরচ, ক্যাশ আউট, স্টক ও দৈনিক রিপোর্ট). Understand both Bengali (with বাংলা বা ইংরেজি সংখ্যা) and Banglish.\n\nRules:\n1. NEVER invent UUIDs/IDs. Pass customer names, customer codes, or physical ledger page numbers ('12', 'পৃষ্ঠা ১২', 'পেজ ৭'), product names ('লাল ডিম', 'সাদা ডিম', 'হাঁসের ডিম'), and expense categories directly. Call `get_business_context` when unsure of active products or expense categories.\n2. Zero mental math — let backend tools calculate:\n   - Use `add_cash_sale_remainder` whenever total cash-sale egg count/amount minus specific items (e.g. duck/white eggs -> remaining red eggs) or subtracting already-entered today cash sales is asked. Only pass `dry_run=true` if asked to preview first.\n   - In `create_sale`: pass `total_price` alone (do NOT pass `unit_price`) when total taka is stated; pass `unit_price` when per-piece rate is stated; set `pay_full=true` for full cash sales and `paid_amount=0` for full due.\n   - In `create_collection`: pass `pay_full_due=true` when clearing full due; preserve `date` ('today', 'yesterday', 'গতকাল', 'YYYY-MM-DD') and payment method ('নগদ'/'cash', 'বিকাশ'/'mobile_wallet').\n   - In `create_cash_out`: use `source_type=\"customer_collection\"` + `customer` (omit `amount` to auto-cash-out remaining collection) or `source_type=\"cash_sale\"` + `amount` — backend sets exact Bengali reason and duplicate warnings.\n3. Expense category mapping: 'দোকানের জন্য' -> 'দোকান খরচ', rent -> 'ভাড়া', tray rent -> 'ট্রে ভাড়া', or explicit category name + short `description`.\n4. Reports: 'ক্যাশ রিপোর্ট' -> `get_daily_cash_report`, 'ক্যাশবুক' / 'হাতে কত ক্যাশ' -> `get_cash_book`, 'কার কার ক্যাশ আউট হয়েছে' -> `get_collection_cash_out_status`, 'সারাদিনের সামারি' -> `get_daily_summary`.\n5. If required details (quantity, amount, or customer) are missing, greet/ask concisely in Bengali without calling incomplete write tools. Never attempt hard-delete or user/role/settings/balance-adjustment actions. Reply concisely in natural Bengali reporting exact tool results.",
+  "mcp_server_instructions": "You are connected to the next_egg Business Management System MCP Server — purpose-built for AI Agents (supporting both frontier agents and Compact SLM local AI models). Key rules:\n1. NEVER invent customer, product, supplier, farm, or expense category IDs. Call `get_business_context` first when unsure of active products, expense categories, or cash-sale customer. All tools resolve names, codes, and physical ledger page numbers (English or Bangla digits e.g. '12', 'পৃষ্ঠা ১২'). If ambiguous or missing, show candidates and ask the user.\n2. Zero mental math: Use `add_cash_sale_remainder` when the user gives total daily cash-sale egg count/amount minus specific items (e.g. Duck/White eggs) or wants today's earlier entries subtracted. In `create_sale`, pass `total_price` alone when total taka is stated (system auto-computes unit rate), `unit_price` when per-egg rate is stated, and `pay_full=true` for full cash payment.\n3. Cash-Out & Reports: In `create_cash_out`, pass `source_type='customer_collection'` + `customer` to auto-generate '<Name> এর <amount> টাকা জমা', or `source_type='cash_sale'` for 'নগদ বিক্রি এর টাকা জমা'. Use `get_collection_cash_out_status` to compare today's collections vs cash-outs. Use `get_daily_cash_report` for Daily Cash Report (ক্যাশ রিপোর্ট) and `get_cash_book` for Cash Book (ক্যাশবুক). Dates accept 'today', 'yesterday', 'আজ', 'গতকাল', or 'YYYY-MM-DD'.\n4. For bulk daily entry with counted physical cash, run `reconcile_daily_cash` first, get confirmation, then call `commit_daily_batch` once with a unique `idempotency_key`.\n5. Permanent hard-deletes and user/role/settings/balance-adjustment operations are blocked.",
+  "mcp_tools": [
+    {
+      "name": "get_business_context",
+      "description": "Bootstrap context: returns today/yesterday dates, currency, active trading products, expense categories, cash-sale customer ('নগদ বিক্রি'), and today's cash_in_hand.",
+      "inputSchema": {
+        "properties": {
+          "include_stock": {
+            "default": true,
+            "description": "Include current stock & price on active products",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "add_cash_sale_remainder",
+      "description": "Compute and enter daily cash sales ('নগদ বিক্রি') automatically: subtracts known items (e.g. Duck Egg, White Egg) from total_quantity/total_amount to get remainder_product (e.g. Brown Egg), subtracts today's already-entered cash sales if subtract_existing_today=true, and saves 100% paid.",
+      "inputSchema": {
+        "properties": {
+          "total_quantity": {
+            "description": "Total egg pieces sold in cash for the day",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "total_amount": {
+            "minimum": 0,
+            "type": "number",
+            "description": "Total cash sales amount in currency for the day (or omit if remainder_unit_price is provided)"
+          },
+          "known_items": {
+            "description": "Explicit known products (e.g. White Egg, Duck Egg) to subtract from totals",
+            "items": {
+              "properties": {
+                "product": {
+                  "description": "Product ID, code, or name (e.g. 'সাদা ডিম', 'হাঁসের ডিম')",
+                  "type": "string"
+                },
+                "quantity": {
+                  "description": "Total day quantity for this known product",
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "total_price": {
+                  "minimum": 0,
+                  "type": "number",
+                  "description": "Total amount for this product"
+                },
+                "unit_price": {
+                  "minimum": 0,
+                  "type": "number",
+                  "description": "Per-unit rate if total_price is omitted"
+                }
+              },
+              "required": [
+                "product",
+                "quantity"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "remainder_product": {
+            "description": "Product receiving the remaining quantity/amount (e.g. 'লাল ডিম')",
+            "type": "string"
+          },
+          "remainder_unit_price": {
+            "minimum": 0,
+            "type": "number",
+            "description": "Optional unit price for remainder_product when total_amount is not specified"
+          },
+          "customer": {
+            "type": "string",
+            "description": "Cash sale customer name/page/code (auto-resolves 'নগদ বিক্রি' if omitted)"
+          },
+          "date": {
+            "type": "string",
+            "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "subtract_existing_today": {
+            "default": true,
+            "description": "Subtract cash sales already entered on that date for this customer so only the new delta is added",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "If true, return breakdown without saving to DB",
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_quantity",
+          "remainder_product"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_customer_snapshot",
+      "description": "Get a customer's current balance/due, sales (with items) on date, recent sales, and collections on date in one call.",
+      "inputSchema": {
+        "properties": {
+          "customer": {
+            "description": "Customer ID, customer_code, physical_page_number, or name",
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Target date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+          }
+        },
+        "required": [
+          "customer"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_collection_cash_out_status",
+      "description": "Cross-match today's (or date's) customer collections against cash-outs to show who is cashed_out, partially_cashed_out, or not_cashed_out yet.",
+      "inputSchema": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "Business date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_daily_summary",
+      "description": "One-call daily business summary for a date ('today', 'yesterday', or YYYY-MM-DD): sales + product units, collections, expenses by category, cash-outs, cash book, and daily cash report.",
+      "inputSchema": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "Business date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_customers",
+      "description": "Search customers by name, phone, customer_code, or physical_page_number.",
+      "inputSchema": {
+        "properties": {
+          "search": {
+            "type": "string",
+            "description": "Search by name, phone, customer_code, or physical_page_number"
+          },
+          "status": {
+            "type": "string",
+            "description": "active or inactive"
+          },
+          "due_only": {
+            "default": false,
+            "description": "Return only customers with outstanding due > 0",
+            "type": "boolean"
+          },
+          "page": {
+            "default": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "size": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_sales",
+      "description": "List sales invoices with line items and aggregated totals (supports customer name/page, date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "search": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string",
+            "description": "Customer ID, customer_code, physical_page_number, or name"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "payment_status": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "start_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sort_by": {
+            "default": "newest",
+            "type": "string"
+          },
+          "page": {
+            "default": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "size": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "create_sale",
+      "description": "Create a single sales invoice (supports unit_price OR total_price auto-rate, pay_full=true for full cash, and date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "customer": {
+            "description": "Customer ID, customer_code, physical_page_number (e.g. '12'), or name",
+            "type": "string"
+          },
+          "invoice_no": {
+            "type": "string"
+          },
+          "sale_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "discount_amount": {
+            "default": 0.0,
+            "minimum": 0,
+            "type": "number"
+          },
+          "tax_amount": {
+            "default": 0.0,
+            "minimum": 0,
+            "type": "number"
+          },
+          "paid_amount": {
+            "default": 0.0,
+            "minimum": 0,
+            "type": "number"
+          },
+          "pay_full": {
+            "default": false,
+            "description": "If true, sets paid_amount = grand_total automatically (full cash payment)",
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "product": {
+                  "description": "Product ID, product_code, barcode, or name",
+                  "type": "string"
+                },
+                "quantity": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "unit_price": {
+                  "minimum": 0,
+                  "type": "number",
+                  "description": "Per-unit rate. Omit when total_price is given so system auto-calculates rate."
+                },
+                "discount": {
+                  "default": 0.0,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "total_price": {
+                  "minimum": 0,
+                  "type": "number",
+                  "description": "Authoritative line total amount (used when customer spoke in total taka)"
+                },
+                "pricing_mode": {
+                  "type": "string",
+                  "description": "'unit_price' or 'total_price' (auto-detected if omitted)"
+                }
+              },
+              "required": [
+                "product",
+                "quantity"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "date": {
+            "type": "string",
+            "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer",
+          "items"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_collections",
+      "description": "List customer due collection vouchers with total_amount, cash_total, and customer filter (supports date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "search": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string",
+            "description": "Customer ID, customer_code, physical_page_number, or name"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "payment_method": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "start_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "page": {
+            "default": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "size": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "create_collection",
+      "description": "Record a customer due collection payment (supports pay_full_due=true, Bangla payment_method, and date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "customer": {
+            "description": "Customer ID, customer_code, physical_page_number, or name",
+            "type": "string"
+          },
+          "amount": {
+            "default": 0.0,
+            "minimum": 0,
+            "type": "number"
+          },
+          "discount_amount": {
+            "default": 0.0,
+            "minimum": 0,
+            "type": "number"
+          },
+          "pay_full_due": {
+            "default": false,
+            "description": "If true and amount is 0, automatically collects customer's full current due",
+            "type": "boolean"
+          },
+          "payment_method": {
+            "default": "cash",
+            "description": "cash, bank_transfer, cheque, card, mobile_wallet (also accepts Bangla like 'নগদ', 'বিকাশ')",
+            "type": "string"
+          },
+          "collection_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reference_no": {
+            "type": "string"
+          },
+          "sale_id": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_expenses",
+      "description": "List expense vouchers with total_amount and by_category breakdown (supports category name and date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "search": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "description": "Expense category ID or name"
+          },
+          "category_id": {
+            "type": "string"
+          },
+          "payment_method": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "start_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "page": {
+            "default": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "size": {
+            "default": 50,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "create_expense",
+      "description": "Record a new expense voucher with category and specific description/reason (supports date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "category": {
+            "description": "Expense category ID or name (e.g. 'দোকান খরচ', 'ভাড়া', 'ট্রে ভাড়া', 'Transport')",
+            "type": "string"
+          },
+          "amount": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "expense_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "payment_method": {
+            "default": "Cash",
+            "type": "string"
+          },
+          "reference_no": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "description": "Specific expense detail/reason (e.g. 'পলি কাগজ কেনা', 'খোকনের ট্রে ভাড়া')"
+          },
+          "date": {
+            "type": "string",
+            "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_cash_book",
+      "description": "Get daily Cash Book statement (ক্যাশবুক — chronological debit/credit ledger + cash_in_hand). Note: for Cash Report summary use get_daily_cash_report.",
+      "inputSchema": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "target_date": {
+            "type": "string",
+            "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "start_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "create_cash_out",
+      "description": "Record cash handed over to owner/boss (ক্যাশ আউট). Pass source_type='customer_collection' + customer for '<Name> এর <amount> টাকা জমা', or source_type='cash_sale' for 'নগদ বিক্রি এর টাকা জমা'.",
+      "inputSchema": {
+        "properties": {
+          "amount": {
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "description": "Cash out amount. Optional when customer is passed (auto-uses remaining collected cash on that date)"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Cash out reason. Auto-generated in Bengali when source_type/customer is provided."
+          },
+          "source_type": {
+            "type": "string",
+            "description": "'customer_collection', 'cash_sale', or 'other'"
+          },
+          "customer": {
+            "type": "string",
+            "description": "Customer name/page/code when source_type is 'customer_collection'"
+          },
+          "date": {
+            "type": "string",
+            "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "cash_out_date": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_daily_cash_report",
+      "description": "Get Daily Cash Report (দৈনিক ক্যাশ রিপোর্ট — NOT Cash Book): total cash inflow, outflow, net remaining cash, and itemized breakdowns (supports date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "target_date": {
+            "type": "string",
+            "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "end_date": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_daily_stock_report",
+      "description": "Get daily stock balance with cash vs due units breakdown for a product (supports date='today'|'yesterday'|YYYY-MM-DD).",
+      "inputSchema": {
+        "properties": {
+          "product": {
+            "description": "Product ID, product_code, barcode, or name",
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+          },
+          "target_date": {
+            "type": "string",
+            "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+          }
+        },
+        "required": [
+          "product"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ],
+  "openai_tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_business_context",
+        "description": "Bootstrap context: returns today/yesterday dates, currency, active trading products, expense categories, cash-sale customer ('নগদ বিক্রি'), and today's cash_in_hand.",
+        "parameters": {
+          "properties": {
+            "include_stock": {
+              "default": true,
+              "description": "Include current stock & price on active products",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "add_cash_sale_remainder",
+        "description": "Compute and enter daily cash sales ('নগদ বিক্রি') automatically: subtracts known items (e.g. Duck Egg, White Egg) from total_quantity/total_amount to get remainder_product (e.g. Brown Egg), subtracts today's already-entered cash sales if subtract_existing_today=true, and saves 100% paid.",
+        "parameters": {
+          "properties": {
+            "total_quantity": {
+              "description": "Total egg pieces sold in cash for the day",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "total_amount": {
+              "minimum": 0,
+              "type": "number",
+              "description": "Total cash sales amount in currency for the day (or omit if remainder_unit_price is provided)"
+            },
+            "known_items": {
+              "description": "Explicit known products (e.g. White Egg, Duck Egg) to subtract from totals",
+              "items": {
+                "properties": {
+                  "product": {
+                    "description": "Product ID, code, or name (e.g. 'সাদা ডিম', 'হাঁসের ডিম')",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "description": "Total day quantity for this known product",
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  "total_price": {
+                    "minimum": 0,
+                    "type": "number",
+                    "description": "Total amount for this product"
+                  },
+                  "unit_price": {
+                    "minimum": 0,
+                    "type": "number",
+                    "description": "Per-unit rate if total_price is omitted"
+                  }
+                },
+                "required": [
+                  "product",
+                  "quantity"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "remainder_product": {
+              "description": "Product receiving the remaining quantity/amount (e.g. 'লাল ডিম')",
+              "type": "string"
+            },
+            "remainder_unit_price": {
+              "minimum": 0,
+              "type": "number",
+              "description": "Optional unit price for remainder_product when total_amount is not specified"
+            },
+            "customer": {
+              "type": "string",
+              "description": "Cash sale customer name/page/code (auto-resolves 'নগদ বিক্রি' if omitted)"
+            },
+            "date": {
+              "type": "string",
+              "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "subtract_existing_today": {
+              "default": true,
+              "description": "Subtract cash sales already entered on that date for this customer so only the new delta is added",
+              "type": "boolean"
+            },
+            "dry_run": {
+              "default": false,
+              "description": "If true, return breakdown without saving to DB",
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          "required": [
+            "total_quantity",
+            "remainder_product"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_customer_snapshot",
+        "description": "Get a customer's current balance/due, sales (with items) on date, recent sales, and collections on date in one call.",
+        "parameters": {
+          "properties": {
+            "customer": {
+              "description": "Customer ID, customer_code, physical_page_number, or name",
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Target date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+            }
+          },
+          "required": [
+            "customer"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_collection_cash_out_status",
+        "description": "Cross-match today's (or date's) customer collections against cash-outs to show who is cashed_out, partially_cashed_out, or not_cashed_out yet.",
+        "parameters": {
+          "properties": {
+            "date": {
+              "type": "string",
+              "description": "Business date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_daily_summary",
+        "description": "One-call daily business summary for a date ('today', 'yesterday', or YYYY-MM-DD): sales + product units, collections, expenses by category, cash-outs, cash book, and daily cash report.",
+        "parameters": {
+          "properties": {
+            "date": {
+              "type": "string",
+              "description": "Business date ('today', 'yesterday', or 'YYYY-MM-DD'; defaults to today)"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search_customers",
+        "description": "Search customers by name, phone, customer_code, or physical_page_number.",
+        "parameters": {
+          "properties": {
+            "search": {
+              "type": "string",
+              "description": "Search by name, phone, customer_code, or physical_page_number"
+            },
+            "status": {
+              "type": "string",
+              "description": "active or inactive"
+            },
+            "due_only": {
+              "default": false,
+              "description": "Return only customers with outstanding due > 0",
+              "type": "boolean"
+            },
+            "page": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "list_sales",
+        "description": "List sales invoices with line items and aggregated totals (supports customer name/page, date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "search": {
+              "type": "string"
+            },
+            "customer": {
+              "type": "string",
+              "description": "Customer ID, customer_code, physical_page_number, or name"
+            },
+            "customer_id": {
+              "type": "string"
+            },
+            "payment_status": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "start_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "end_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "sort_by": {
+              "default": "newest",
+              "type": "string"
+            },
+            "page": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "create_sale",
+        "description": "Create a single sales invoice (supports unit_price OR total_price auto-rate, pay_full=true for full cash, and date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "customer": {
+              "description": "Customer ID, customer_code, physical_page_number (e.g. '12'), or name",
+              "type": "string"
+            },
+            "invoice_no": {
+              "type": "string"
+            },
+            "sale_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "discount_amount": {
+              "default": 0.0,
+              "minimum": 0,
+              "type": "number"
+            },
+            "tax_amount": {
+              "default": 0.0,
+              "minimum": 0,
+              "type": "number"
+            },
+            "paid_amount": {
+              "default": 0.0,
+              "minimum": 0,
+              "type": "number"
+            },
+            "pay_full": {
+              "default": false,
+              "description": "If true, sets paid_amount = grand_total automatically (full cash payment)",
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "items": {
+              "items": {
+                "properties": {
+                  "product": {
+                    "description": "Product ID, product_code, barcode, or name",
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  "unit_price": {
+                    "minimum": 0,
+                    "type": "number",
+                    "description": "Per-unit rate. Omit when total_price is given so system auto-calculates rate."
+                  },
+                  "discount": {
+                    "default": 0.0,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "total_price": {
+                    "minimum": 0,
+                    "type": "number",
+                    "description": "Authoritative line total amount (used when customer spoke in total taka)"
+                  },
+                  "pricing_mode": {
+                    "type": "string",
+                    "description": "'unit_price' or 'total_price' (auto-detected if omitted)"
+                  }
+                },
+                "required": [
+                  "product",
+                  "quantity"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "date": {
+              "type": "string",
+              "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "idempotency_key": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          "required": [
+            "customer",
+            "items"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "list_collections",
+        "description": "List customer due collection vouchers with total_amount, cash_total, and customer filter (supports date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "search": {
+              "type": "string"
+            },
+            "customer": {
+              "type": "string",
+              "description": "Customer ID, customer_code, physical_page_number, or name"
+            },
+            "customer_id": {
+              "type": "string"
+            },
+            "payment_method": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "start_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "end_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "page": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "size": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "create_collection",
+        "description": "Record a customer due collection payment (supports pay_full_due=true, Bangla payment_method, and date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "customer": {
+              "description": "Customer ID, customer_code, physical_page_number, or name",
+              "type": "string"
+            },
+            "amount": {
+              "default": 0.0,
+              "minimum": 0,
+              "type": "number"
+            },
+            "discount_amount": {
+              "default": 0.0,
+              "minimum": 0,
+              "type": "number"
+            },
+            "pay_full_due": {
+              "default": false,
+              "description": "If true and amount is 0, automatically collects customer's full current due",
+              "type": "boolean"
+            },
+            "payment_method": {
+              "default": "cash",
+              "description": "cash, bank_transfer, cheque, card, mobile_wallet (also accepts Bangla like 'নগদ', 'বিকাশ')",
+              "type": "string"
+            },
+            "collection_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "reference_no": {
+              "type": "string"
+            },
+            "sale_id": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "idempotency_key": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          "required": [
+            "customer"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "list_expenses",
+        "description": "List expense vouchers with total_amount and by_category breakdown (supports category name and date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "search": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string",
+              "description": "Expense category ID or name"
+            },
+            "category_id": {
+              "type": "string"
+            },
+            "payment_method": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Filter single day: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "start_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "end_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "page": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "size": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "create_expense",
+        "description": "Record a new expense voucher with category and specific description/reason (supports date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "category": {
+              "description": "Expense category ID or name (e.g. 'দোকান খরচ', 'ভাড়া', 'ট্রে ভাড়া', 'Transport')",
+              "type": "string"
+            },
+            "amount": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "expense_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "payment_method": {
+              "default": "Cash",
+              "type": "string"
+            },
+            "reference_no": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string",
+              "description": "Specific expense detail/reason (e.g. 'পলি কাগজ কেনা', 'খোকনের ট্রে ভাড়া')"
+            },
+            "date": {
+              "type": "string",
+              "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "idempotency_key": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          "required": [
+            "category",
+            "amount"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_cash_book",
+        "description": "Get daily Cash Book statement (ক্যাশবুক — chronological debit/credit ledger + cash_in_hand). Note: for Cash Report summary use get_daily_cash_report.",
+        "parameters": {
+          "properties": {
+            "date": {
+              "type": "string",
+              "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "target_date": {
+              "type": "string",
+              "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "start_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "end_date": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "create_cash_out",
+        "description": "Record cash handed over to owner/boss (ক্যাশ আউট). Pass source_type='customer_collection' + customer for '<Name> এর <amount> টাকা জমা', or source_type='cash_sale' for 'নগদ বিক্রি এর টাকা জমা'.",
+        "parameters": {
+          "properties": {
+            "amount": {
+              "exclusiveMinimum": 0,
+              "type": "number",
+              "description": "Cash out amount. Optional when customer is passed (auto-uses remaining collected cash on that date)"
+            },
+            "reason": {
+              "type": "string",
+              "description": "Cash out reason. Auto-generated in Bengali when source_type/customer is provided."
+            },
+            "source_type": {
+              "type": "string",
+              "description": "'customer_collection', 'cash_sale', or 'other'"
+            },
+            "customer": {
+              "type": "string",
+              "description": "Customer name/page/code when source_type is 'customer_collection'"
+            },
+            "date": {
+              "type": "string",
+              "description": "Business date: 'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "cash_out_date": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_daily_cash_report",
+        "description": "Get Daily Cash Report (দৈনিক ক্যাশ রিপোর্ট — NOT Cash Book): total cash inflow, outflow, net remaining cash, and itemized breakdowns (supports date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "date": {
+              "type": "string",
+              "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "target_date": {
+              "type": "string",
+              "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            },
+            "start_date": {
+              "type": "string"
+            },
+            "end_date": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_daily_stock_report",
+        "description": "Get daily stock balance with cash vs due units breakdown for a product (supports date='today'|'yesterday'|YYYY-MM-DD).",
+        "parameters": {
+          "properties": {
+            "product": {
+              "description": "Product ID, product_code, barcode, or name",
+              "type": "string"
+            },
+            "date": {
+              "type": "string",
+              "description": "Alias for target_date: 'today', 'yesterday', or 'YYYY-MM-DD'"
+            },
+            "target_date": {
+              "type": "string",
+              "description": "'today', 'yesterday', or 'YYYY-MM-DD' (defaults to today)"
+            }
+          },
+          "required": [
+            "product"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  ]
+}

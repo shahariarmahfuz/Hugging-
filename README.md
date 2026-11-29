@@ -18,7 +18,10 @@
 - `train/train_qwen35_4b.py` — QLoRA ফাইন-টিউনিং (`max-seq-len 6144`, ডাইনামিক টুল সাবসেটিং `median ~2829` টোকেন, DeltaNet + Attention LoRA, Turing T4 `group_by_length=True`, প্রতি ২০ স্টেপে async HF Hub চেকপয়েন্ট ব্যাকআপ ও ডিসকানেক্টে অটো-রিজিউম)
 - `train/eval_tool_calling.py` — `test_eval.jsonl`-এ টুল নেম, আর্গুমেন্ট ও রেস্ট্রেইন্ট অ্যাকুরেসি চেক
 - `train/export_gguf.py` — `final_lora/` (স্থানীয় বা `HF_CHECKPOINT_REPO` থেকে) `Q4_K_M` `.gguf`-এ এক্সপোর্ট ও `HF_GGUF_REPO`-তে আপলোড
+- `train/build_imatrix_quants.py` — বাংলা+XML ক্যালিব্রেশন কর্পাস দিয়ে `llama-imatrix`, `Q4_0`, `imatrix Q3_K_M`, `imatrix IQ4_XS` তৈরি ও ৪-থ্রেড CPU স্পিড (`llama-bench`) বনাম `test_eval.jsonl` অ্যাকুরেসি তুলনা
 - `deploy/mcp_agent.py` — Hugging Face Spaces CPU Basic (16 GB)-এ `llama-server` + `/api/v1/mcp?profile=slm` চালানোর এজেন্ট
+- `deploy/kaggle_cpu_server.py` — Kaggle CPU (`4 vCPU, 30 GB RAM`) নোটবুকে ৪-থ্রেডে `space_app/` সার্ভার চালানোর রানার
+- `space_app/` — লাইভ HF Space ([Shahariar6566/qwen-chat](https://huggingface.co/spaces/Shahariar6566/qwen-chat)) ব্যাকআপ (`ai_server/` DeltaNet slot-0 ক্যাশিং, রিপিটেশন গার্ড, `_TERMINAL_READS` ফাস্ট-পাথ + Next.js `ai_frontend/` ও Compact SLM পার্সারসহ)
 
 ## প্রাইভেট Hugging Face রেপোসমূহ
 - **প্রুন করা বেস মডেল:** `Shahariar6566/next-egg-qwen35-4b-text-bn-base`
@@ -51,6 +54,12 @@ python3 bridge/colab_bridge_client.py start-job train "python3 -u train/train_qw
 # ৪. ইভ্যালুয়েশন ও Q4_K_M + Q6_K GGUF এক্সপোর্ট + HF Hub আপলোড
 python3 bridge/colab_bridge_client.py start-job eval "python3 -u train/eval_tool_calling.py" --cwd /content/next_egg_train
 python3 bridge/colab_bridge_client.py start-job export "python3 -u train/export_gguf.py --quants q4_k_m q6_k" --cwd /content/next_egg_train
+
+# ৫. GPU-তে বাংলা imatrix + Q4_0 / Q3_K_M / IQ4_XS কোয়ান্ট তৈরি ও ৪-থ্রেড CPU বেঞ্চমার্ক
+python3 -u train/build_imatrix_quants.py --quants q4_0 q4_k_m q3_k_m iq4_xs --cpu-threads 4
+
+# ৬. Kaggle CPU (4 vCPU, 30 GB RAM)-এ চালানো
+python3 -u deploy/kaggle_cpu_server.py --threads 4 --gguf-filename next-egg-qwen35-4b-q4_k_m.gguf
 ```
 
 *নোট: নিরাপত্তার জন্য `.hf.env`, `.bridge.env` ও ওজন ফাইল `.gitignore`-এ বাদ রাখা হয়েছে; কোনো টোকেন GitHub রেপোতে রাখা হয়নি।*

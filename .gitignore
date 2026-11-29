@@ -6,8 +6,12 @@ unsloth_compiled_cache/
 __pycache__/
 *.pyc
 *.gguf
+*.imatrix
 *.safetensors
 *.bin
 *.pt
 *.log
 .DS_Store
+space_app/ai_frontend/node_modules/
+space_app/ai_frontend/.next/
+space_app/ai_frontend/out/
