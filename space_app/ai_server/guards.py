@@ -296,6 +296,16 @@ def _annotate_live_entities_for_model(
         hints.append("কোড থাকলে 'supplier' ফিল্ডে সেই SUP-xxxxx কোড ব্যবহার করুন")
     if len(trimmed) >= 2 and re.search(r"(বাকি|পাই|পাওনা|ব্যালেন্স|baki|pai|balance|due)", last_txt, re.I):
         hints.append("নিয়ম: বাকি বা পাওনা জানতে কখনোই আগের চ্যাট দেখে অনুমান করবেন না, সবসময় লাইভ get_customer_ledger বা get_supplier_ledger কল করুন।")
+    if (
+        len(trimmed) >= 2
+        and re.search(r"(?:মোট|টোটাল|সর্বমোট|কত\s*পিস|কয়\s*পিস|কয়\s*পিস|কয়টি|কয়টি|কয়টা|কয়টা)", last_nfc)
+        and re.search(r"(?:পিস|ডিম|বিক্রি|কালেকশন)", last_nfc)
+        and not re.search(r"(?:অ্যাড|এড|এন্ট্রি|সেভ|করে\s*দাও|করো|দাও|দিন)(?=\s|$|[,.!?])", last_nfc)
+    ):
+        hints.append(
+            "নিয়ম: মোট পিস বা বাকি/নগদ বিক্রির সংখ্যা মনে মনে যোগ করবেন না — "
+            "সঠিক সংখ্যা নিশ্চিত করতে লাইভ list_sales / get_daily_summary কল করুন অথবা চ্যাটের '📦 মোট পরিমাণ' থেকে হুবহু লিখুন।"
+        )
     if re.search(r"(সাপ্লা[ইয়য]|আড়[তৎড]|আড়[তৎড]|নাই\?|আছে\?|চেষ্টা|সার্চ|খুঁজ|নাকি|আশে\s*পাশে|supplier)", last_txt, re.I):
         hints.append("নিয়ম: কোনো কাস্টমার বা সাপ্লায়ার আছে কিনা জানতে আগের চ্যাট দেখে অনুমান করবেন না, সবসময় লাইভ search_customers / search_suppliers কল করুন।")
 

@@ -238,6 +238,130 @@ def _fmt_qty(val: Any) -> str:
     return f"{num:,.2f}"
 
 
+def _format_line_items_summary(
+    items: Any,
+    products: Optional[List[Dict[str, Any]]] = None,
+    sym: str = "৳",
+    max_items: int = 4,
+    include_total: bool = True,
+) -> tuple[List[str], Optional[float]]:
+    """Format item list with qty, per-piece unit price (from arg/total/catalog), and line totals."""
+    if not isinstance(items, list) or not items:
+        return [], None
+    prod_prices: Dict[str, float] = {}
+    for p in products or []:
+        if isinstance(p, dict) and p.get("name") and p.get("selling_price") is not None:
+            sp = _to_float_or_none(p.get("selling_price"))
+            if sp is not None and sp > 0:
+                prod_prices[str(p["name"]).strip().lower()] = sp
+
+    parts: List[str] = []
+    est_sum = 0.0
+    has_est = False
+    for it in items[:max_items]:
+        if not isinstance(it, dict):
+            continue
+        raw_p = it.get("product")
+        pn = str((raw_p.get("name") if isinstance(raw_p, dict) else raw_p) or it.get("product_name") or "").strip()
+        pq = _to_float_or_none(it.get("quantity"))
+        up = _to_float_or_none(it.get("unit_price"))
+        tp = _to_float_or_none(it.get("total_price"))
+        is_default_rate = False
+        if up is not None and up <= 0:
+            up = None
+        if tp is not None and tp <= 0:
+            tp = None
+        if tp is None and up is not None and pq is not None:
+            tp = round(up * pq, 2)
+        if up is None and tp is not None and pq is not None and pq > 0:
+            up = round(tp / pq, 4)
+        if up is None and tp is None and pn and pq is not None:
+            cat_up = prod_prices.get(pn.lower())
+            if cat_up is not None:
+                up = cat_up
+                tp = round(up * pq, 2)
+                is_default_rate = True
+
+        qty_s = _fmt_qty(pq) if pq is not None else ""
+        base_s = f"{pn} × {qty_s}" if qty_s else pn
+        price_bits: List[str] = []
+        if up is not None and up > 0:
+            rate_tag = " ডিফল্ট" if is_default_rate else ""
+            price_bits.append(f"@ {_fmt_money(up, sym)}{rate_tag}")
+        if include_total and tp is not None and tp > 0:
+            price_bits.append(f"= {_fmt_money(tp, sym)}")
+        if tp is not None and tp > 0:
+            est_sum += tp
+            has_est = True
+        parts.append(f"{base_s} ({' '.join(price_bits)})" if price_bits else base_s)
+    return parts, (round(est_sum, 2) if (has_est and len(items) <= max_items) else None)
+
+
+def _summarize_sales_items(sales_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute exact invoice totals and product piece counts split by due vs cash/paid sales."""
+    by_prod_all: Dict[str, Dict[str, float]] = {}
+    by_prod_due: Dict[str, float] = {}
+    by_prod_cash: Dict[str, float] = {}
+    sum_gt = sum_paid = sum_due = total_qty = 0.0
+    due_cnt = cash_cnt = 0
+    due_qty = cash_qty = due_gt = cash_gt = 0.0
+    dates_seen = set()
+
+    for it in sales_rows:
+        if not isinstance(it, dict):
+            continue
+        if it.get("sale_date"):
+            dates_seen.add(str(it["sale_date"])[:10])
+        gt = _to_float_or_none(it.get("grand_total")) or 0.0
+        paid = _to_float_or_none(it.get("paid_amount")) or 0.0
+        due = _to_float_or_none(it.get("due_amount")) or 0.0
+        sum_gt += gt
+        sum_paid += paid
+        sum_due += due
+        is_due = due > 0.01
+        if is_due:
+            due_cnt += 1
+            due_gt += gt
+        else:
+            cash_cnt += 1
+            cash_gt += gt
+
+        for li in it.get("items") or []:
+            if not isinstance(li, dict):
+                continue
+            pn = str((li.get("product") or {}).get("name") or li.get("product_name") or "").strip() or "পণ্য"
+            lq = _to_float_or_none(li.get("quantity")) or 0.0
+            ltp = _to_float_or_none(li.get("total_price")) or 0.0
+            total_qty += lq
+            slot = by_prod_all.setdefault(pn, {"quantity": 0.0, "amount": 0.0})
+            slot["quantity"] = round(slot["quantity"] + lq, 4)
+            slot["amount"] = round(slot["amount"] + ltp, 2)
+            if is_due:
+                due_qty += lq
+                by_prod_due[pn] = round(by_prod_due.get(pn, 0.0) + lq, 4)
+            else:
+                cash_qty += lq
+                by_prod_cash[pn] = round(by_prod_cash.get(pn, 0.0) + lq, 4)
+
+    return {
+        "count": len(sales_rows),
+        "sum_grand_total": round(sum_gt, 2),
+        "sum_paid_amount": round(sum_paid, 2),
+        "sum_due_amount": round(sum_due, 2),
+        "sum_quantity": round(total_qty, 4),
+        "by_product": by_prod_all,
+        "due_count": due_cnt,
+        "due_quantity": round(due_qty, 4),
+        "due_grand_total": round(due_gt, 2),
+        "due_by_product": by_prod_due,
+        "cash_count": cash_cnt,
+        "cash_quantity": round(cash_qty, 4),
+        "cash_grand_total": round(cash_gt, 2),
+        "cash_by_product": by_prod_cash,
+        "dates": sorted(dates_seen)[:10],
+    }
+
+
 def format_mcp_result_bn(
     tool: str,
     arguments: Dict[str, Any],
@@ -552,8 +676,11 @@ def format_mcp_result_bn(
         s = data.get("sale") or data
         post_bal = data.get("_post_customer_balance")
         bal_txt = f" | কাস্টমারের মোট বাকি: {_fmt_money(post_bal, sym)}" if post_bal is not None else ""
+        sale_items = s.get("items") or arguments.get("items") or []
+        item_parts, _ = _format_line_items_summary(sale_items, sym=sym, include_total=True)
+        item_line = f"\n  আইটেম: {', '.join(item_parts)}" if item_parts else ""
         return (
-            f"✅ বিক্রি সেভ হয়েছে (#{s.get('invoice_no', '—')} — {s.get('customer_name', '—')}):\n"
+            f"✅ বিক্রি সেভ হয়েছে (#{s.get('invoice_no', '—')} — {s.get('customer_name', '—')}):{item_line}\n"
             f"  মোট {_fmt_money(s.get('grand_total'), sym)} | "
             f"জমা {_fmt_money(s.get('paid_amount'), sym)} | "
             f"বাকি {_fmt_money(s.get('due_amount'), sym)}{bal_txt}"
@@ -632,26 +759,36 @@ def format_mcp_result_bn(
         if not items:
             return "কোনো বিক্রির ইনভয়েস পাওয়া যায়নি।"
         show_n = min(30, len(items))
-        sum_gt = sum((_to_float_or_none(s.get("grand_total")) or 0.0) for s in items[:show_n])
-        sum_paid = sum((_to_float_or_none(s.get("paid_amount")) or 0.0) for s in items[:show_n])
-        sum_due = sum((_to_float_or_none(s.get("due_amount")) or 0.0) for s in items[:show_n])
+        stats = _summarize_sales_items(items)
         lines.append(
             f"বিক্রির তালিকা (মোট {total} টি, প্রদর্শিত {show_n} টি | "
-            f"মোট বিল {_fmt_money(sum_gt, sym)}, জমা {_fmt_money(sum_paid, sym)}, বাকি {_fmt_money(sum_due, sym)}):"
+            f"মোট বিল {_fmt_money(stats['sum_grand_total'], sym)}, "
+            f"জমা {_fmt_money(stats['sum_paid_amount'], sym)}, "
+            f"বাকি {_fmt_money(stats['sum_due_amount'], sym)}):"
         )
+        if stats["sum_quantity"] > 0:
+            prod_txt = ", ".join(
+                f"{pn} {_fmt_qty(pv['quantity'])}" for pn, pv in stats["by_product"].items()
+            )
+            lines.append(f"📦 মোট পরিমাণ: {_fmt_qty(stats['sum_quantity'])} পিস ({prod_txt})")
+            if stats["due_count"] > 0:
+                d_txt = ", ".join(f"{pn} {_fmt_qty(q)}" for pn, q in stats["due_by_product"].items())
+                lines.append(
+                    f"  • বাকি বিক্রি ({stats['due_count']}টি): {_fmt_qty(stats['due_quantity'])} পিস ({d_txt}) — "
+                    f"মোট {_fmt_money(stats['due_grand_total'], sym)} (বাকি {_fmt_money(stats['sum_due_amount'], sym)})"
+                )
+            if stats["cash_count"] > 0:
+                c_txt = ", ".join(f"{pn} {_fmt_qty(q)}" for pn, q in stats["cash_by_product"].items())
+                lines.append(
+                    f"  • নগদ/পরিশোধিত ({stats['cash_count']}টি): {_fmt_qty(stats['cash_quantity'])} পিস ({c_txt}) — "
+                    f"{_fmt_money(stats['cash_grand_total'], sym)}"
+                )
         for s in items[:show_n]:
             dt = str(s.get("sale_date") or "")[:10]
             item_desc = ""
-            if isinstance(s.get("items"), list) and s["items"]:
-                parts = []
-                for li in s["items"][:4]:
-                    if isinstance(li, dict):
-                        pn = li.get("product_name") or li.get("product") or ""
-                        pq = li.get("quantity")
-                        if pn and pq is not None:
-                            parts.append(f"{pn} {pq:g}")
-                if parts:
-                    item_desc = f" [{', '.join(parts)}]"
+            item_parts, _ = _format_line_items_summary(s.get("items"), sym=sym, include_total=False)
+            if item_parts:
+                item_desc = f" [{', '.join(item_parts)}]"
             lines.append(
                 f"  • [{dt}] #{s.get('invoice_no', '—')} — {s.get('customer_name', '—')}{item_desc}: "
                 f"মোট {_fmt_money(s.get('grand_total'), sym)}, "
@@ -1066,30 +1203,7 @@ def _compact_tool_result(tool_name: str, mcp_res: Dict[str, Any]) -> str:
             if isinstance(data.get("aggregate"), dict):
                 compact["aggregate"] = data["aggregate"]
             if tool_name == "list_sales":
-                by_prod: Dict[str, Dict[str, float]] = {}
-                sum_gt = 0.0
-                sum_qty = 0.0
-                dates_seen = set()
-                for it in all_items:
-                    if it.get("sale_date"):
-                        dates_seen.add(str(it["sale_date"])[:10])
-                    sum_gt += _to_float_or_none(it.get("grand_total")) or 0.0
-                    for li in it.get("items") or []:
-                        if isinstance(li, dict):
-                            pn = str((li.get("product") or {}).get("name") or li.get("product_name") or "").strip() or "পণ্য"
-                            lq = _to_float_or_none(li.get("quantity")) or 0.0
-                            ltp = _to_float_or_none(li.get("total_price")) or 0.0
-                            sum_qty += lq
-                            slot = by_prod.setdefault(pn, {"quantity": 0.0, "amount": 0.0})
-                            slot["quantity"] = round(slot["quantity"] + lq, 4)
-                            slot["amount"] = round(slot["amount"] + ltp, 2)
-                compact["computed_summary"] = {
-                    "count": len(all_items),
-                    "sum_grand_total": round(sum_gt, 2),
-                    "sum_quantity": round(sum_qty, 4),
-                    "by_product": by_prod,
-                    "dates": sorted(dates_seen)[:10],
-                }
+                compact["computed_summary"] = _summarize_sales_items(all_items)
             elif tool_name in (
                 "list_collections", "list_expenses", "list_cash_outs",
                 "list_supplier_payments", "list_purchases",

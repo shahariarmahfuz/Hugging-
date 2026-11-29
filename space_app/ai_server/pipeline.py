@@ -15,6 +15,7 @@ from .config import CATALOG_MUTATING_TOOLS, MAX_BATCH_TASKS, MAX_REACT_STEPS, SL
 from .formatter import (
     _compact_tool_result,
     _fmt_money,
+    _format_line_items_summary,
     _to_float_or_none,
     format_mcp_result_bn,
     parse_model_json_output,
@@ -216,7 +217,11 @@ def resolve_pending_approval(approval_id: str, decision: str) -> bool:
         return True
 
 
-def _format_approval_details(tool_name: str, args: Dict[str, Any]) -> Tuple[str, str, List[str]]:
+def _format_approval_details(
+    tool_name: str,
+    args: Dict[str, Any],
+    products: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, str, List[str]]:
     """Build clean title, compact summary, and detail chips for the Normal Mode permission card."""
     _icon, _banner, label = _describe_agent_step(tool_name, args)
     chips: List[str] = []
@@ -238,6 +243,14 @@ def _format_approval_details(tool_name: str, args: Dict[str, Any]) -> Tuple[str,
         chips.append(f"অবশিষ্ট পণ্য: {args['remainder_product']}")
     if args.get("remainder_unit_price") is not None:
         chips.append(f"দর: {_fmt_money(args.get('remainder_unit_price'), '৳')}")
+    if isinstance(args.get("items"), list) and args["items"]:
+        parts, est_bill = _format_line_items_summary(
+            args["items"], products=products, sym="৳", max_items=4, include_total=True
+        )
+        if parts:
+            chips.append("আইটেম: " + ", ".join(parts))
+        if est_bill is not None and est_bill > 0:
+            chips.append(f"মোট বিল: {_fmt_money(est_bill, '৳')}")
     if args.get("pay_full"):
         chips.append("পেমেন্ট: সম্পূর্ণ নগদ")
     elif args.get("paid_amount") is not None:
@@ -250,15 +263,6 @@ def _format_approval_details(tool_name: str, args: Dict[str, Any]) -> Tuple[str,
         chips.append(f"রিফান্ড: {_fmt_money(args.get('refund_amount'), '৳')}")
     if args.get("payment_method"):
         chips.append(f"মাধ্যম: {args['payment_method']}")
-    if isinstance(args.get("items"), list) and args["items"]:
-        parts = []
-        for it in args["items"][:4]:
-            if isinstance(it, dict):
-                pn = it.get("product") or it.get("product_name") or ""
-                pq = it.get("quantity")
-                parts.append(f"{pn} × {pq}" if pq is not None else str(pn))
-        if parts:
-            chips.append("আইটেম: " + ", ".join(parts))
     if args.get("reason"):
         chips.append(f"কারণ: {args['reason']}")
     if args.get("description"):
@@ -275,6 +279,8 @@ def _request_tool_approval(
     emit: Optional[Any],
     approval_ctx: Optional[ApprovalContext],
     step_id: str,
+    mcp_url: Optional[str] = None,
+    api_key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Wait for user permission before mutating writes when running in Normal Mode."""
     if tool_name not in WRITE_TOOLS or approval_ctx is None or approval_ctx.auto_approve:
@@ -300,7 +306,13 @@ def _request_tool_approval(
     with _APPROVAL_LOCK:
         _PENDING_APPROVALS[approval_id] = entry
 
-    title, summary, chips = _format_approval_details(tool_name, norm_args)
+    cat_products = None
+    if isinstance(norm_args.get("items"), list) and mcp_url and api_key:
+        try:
+            cat_products = (get_live_catalog(mcp_url, api_key) or {}).get("products")
+        except Exception:
+            cat_products = None
+    title, summary, chips = _format_approval_details(tool_name, norm_args, products=cat_products)
     emit({
         "type": "approval_required",
         "approval_id": approval_id,
@@ -712,7 +724,7 @@ def _run_react_sequence(
                     }
                 else:
                     mcp_res = _request_tool_approval(
-                        tname, norm_args, emit, approval_ctx, agent_step_id
+                        tname, norm_args, emit, approval_ctx, agent_step_id, mcp_url=mcp_url, api_key=api_key
                     )
                     if mcp_res is None:
                         mcp_res = _execute_reconcile_customer_daily_sales(
@@ -732,7 +744,7 @@ def _run_react_sequence(
                 )
                 if mcp_res is None:
                     mcp_res = _request_tool_approval(
-                        tname, norm_args, emit, approval_ctx, agent_step_id
+                        tname, norm_args, emit, approval_ctx, agent_step_id, mcp_url=mcp_url, api_key=api_key
                     )
                 if mcp_res is None:
                     mcp_res = call_mcp(tname, norm_args, mcp_url, api_key)
