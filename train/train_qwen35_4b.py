@@ -198,6 +198,10 @@ def main() -> int:
         help="Private HF Hub repo for live async checkpoint backups (pass '' to disable)",
     )
     parser.add_argument("--no-resume-from-hub", action="store_true", help="Skip checking HF Hub for resume checkpoints")
+    parser.add_argument("--init-from-hub-checkpoint", default="", help="Download & continue training weights from a specific Hub checkpoint folder (e.g. checkpoint-180)")
+    parser.add_argument("--init-revision", default="main", help="Revision/tag for --init-from-hub-checkpoint")
+    parser.add_argument("--hub-sync-prefix", default="", help="Optional prefix for synced Hub checkpoints (e.g. 'polish-') so earlier checkpoints are untouched")
+    parser.add_argument("--final-hub-dir", default="final_lora", help="Target directory name in checkpoint repo for final LoRA")
     parser.add_argument("--hf-repo", default=None, help="Optional extra HF Hub repo to push final LoRA adapter")
     args = parser.parse_args()
 
@@ -215,10 +219,12 @@ def main() -> int:
     class HubCheckpointSyncCallback(TrainerCallback):
         """Asynchronous checkpoint backup to HF Hub so GPU compute never blocks on uploads."""
 
-        def __init__(self, repo_id: str, token: str, keep_remote: int = 2) -> None:
+        def __init__(self, repo_id: str, token: str, keep_remote: int = 2, prefix: str = "") -> None:
             self.repo_id = repo_id
             self.token = token
             self.keep_remote = keep_remote
+            self.prefix = prefix
+            self.meta_filename = f"{prefix.rstrip('-')}_latest_checkpoint.json" if prefix else "latest_checkpoint.json"
             self.api = HfApi(token=token)
             self._q: "queue.Queue[Optional[tuple[int, Optional[float], Path]]]" = queue.Queue()
             self._worker = threading.Thread(target=self._run, name="hf-ckpt-sync", daemon=True)
@@ -232,11 +238,12 @@ def main() -> int:
 
         def _prune_old_remote_checkpoints(self) -> None:
             files = self.api.list_repo_files(repo_id=self.repo_id, repo_type="model")
+            match_prefix = f"{self.prefix}checkpoint-"
             steps: Dict[int, str] = {}
             for fp in files:
                 top = fp.split("/", 1)[0]
-                if top.startswith("checkpoint-"):
-                    suffix = top.split("checkpoint-", 1)[1]
+                if top.startswith(match_prefix):
+                    suffix = top.split(match_prefix, 1)[1]
                     if suffix.isdigit():
                         steps[int(suffix)] = top
             ordered = sorted(steps.keys(), reverse=True)
@@ -260,7 +267,7 @@ def main() -> int:
                     if item is None:
                         return
                     step, epoch, stage_dir = item
-                    ckpt_name = f"checkpoint-{step}"
+                    ckpt_name = f"{self.prefix}checkpoint-{step}"
                     try:
                         self._ensure_repo()
                         print(f"[HubSync] Uploading {ckpt_name} -> {self.repo_id} ...")
@@ -279,10 +286,10 @@ def main() -> int:
                         }
                         self.api.upload_file(
                             path_or_fileobj=io.BytesIO(json.dumps(meta, indent=2).encode("utf-8")),
-                            path_in_repo="latest_checkpoint.json",
+                            path_in_repo=self.meta_filename,
                             repo_id=self.repo_id,
                             repo_type="model",
-                            commit_message=f"Point latest_checkpoint -> {ckpt_name}",
+                            commit_message=f"Point {self.meta_filename} -> {ckpt_name}",
                         )
                         print(f"[HubSync] Backup complete: {ckpt_name}")
                         self._prune_old_remote_checkpoints()
@@ -326,37 +333,63 @@ def main() -> int:
         f"{len(openai_tools)} OpenAI tools (dynamic_tool_subset={args.dynamic_tool_subset})."
     )
 
+    init_ckpt_arg = (args.init_from_hub_checkpoint or "").strip()
+    load_target = args.model_name
+    if init_ckpt_arg:
+        ckpt_repo_src = (args.checkpoint_repo or os.environ.get("HF_CHECKPOINT_REPO", "")).strip()
+        if not ckpt_repo_src:
+            raise RuntimeError("--init-from-hub-checkpoint requires --checkpoint-repo or HF_CHECKPOINT_REPO.")
+        from huggingface_hub import snapshot_download
+
+        sub = init_ckpt_arg.strip("/")
+        dl_dir = args.output_dir / "_init_hub_ckpt"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Downloading initial LoRA weights {sub}/ from {ckpt_repo_src} (revision={args.init_revision}) ...")
+        snapshot_download(
+            repo_id=ckpt_repo_src,
+            repo_type="model",
+            revision=args.init_revision or "main",
+            allow_patterns=[f"{sub}/*"],
+            local_dir=str(dl_dir),
+            token=hf_token,
+        )
+        load_target = str(dl_dir / sub)
+
     model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=args.model_name,
+        model_name=load_target,
         max_seq_length=args.max_seq_len,
         dtype=None,
         load_in_4bit=True,
         token=hf_token,
     )
 
-    model = FastLanguageModel.get_peft_model(
-        model,
-        r=args.lora_r,
-        target_modules=[
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "gate_proj",
-            "up_proj",
-            "down_proj",
-            "in_proj_qkv",
-            "in_proj_z",
-            "out_proj",
-        ],
-        lora_alpha=args.lora_r,
-        lora_dropout=0,
-        bias="none",
-        use_gradient_checkpointing="unsloth",
-        random_state=args.seed,
-        use_rslora=False,
-        loftq_config=None,
-    )
+    if hasattr(model, "peft_config"):
+        print("Loaded existing PeftModel LoRA adapter; enabling Unsloth training mode directly.")
+        FastLanguageModel.for_training(model, use_gradient_checkpointing="unsloth")
+    else:
+        model = FastLanguageModel.get_peft_model(
+            model,
+            r=args.lora_r,
+            target_modules=[
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+                "in_proj_qkv",
+                "in_proj_z",
+                "out_proj",
+            ],
+            lora_alpha=args.lora_r,
+            lora_dropout=0,
+            bias="none",
+            use_gradient_checkpointing="unsloth",
+            random_state=args.seed,
+            use_rslora=False,
+            loftq_config=None,
+        )
 
     # IMPORTANT: Preserve Qwen3.5-4B's native chat_template (XML <tool_call><function=...> + enable_thinking)
     assert getattr(tokenizer, "chat_template", None), "Tokenizer has no native chat_template!"
@@ -468,7 +501,12 @@ def main() -> int:
     hub_cb: Optional[HubCheckpointSyncCallback] = None
     checkpoint_repo = (args.checkpoint_repo or "").strip()
     if checkpoint_repo and hf_token:
-        hub_cb = HubCheckpointSyncCallback(repo_id=checkpoint_repo, token=hf_token, keep_remote=2)
+        hub_cb = HubCheckpointSyncCallback(
+            repo_id=checkpoint_repo,
+            token=hf_token,
+            keep_remote=2,
+            prefix=args.hub_sync_prefix,
+        )
         trainer_kwargs["callbacks"] = [hub_cb]
 
     trainer = SFTTrainer(**trainer_kwargs)
@@ -502,12 +540,22 @@ def main() -> int:
     train_res = trainer.train(resume_from_checkpoint=resume_arg)
     eval_metrics = {} if args.skip_final_eval else trainer.evaluate()
 
+    # Ensure both <|im_end|> and <|endoftext|> terminate generation cleanly
+    eos_ids = [
+        tid
+        for tok_s in ("<|im_end|>", "<|endoftext|>")
+        for tid in [tokenizer.convert_tokens_to_ids(tok_s)]
+        if isinstance(tid, int) and tid >= 0
+    ]
+    if eos_ids and getattr(model, "generation_config", None) is not None:
+        model.generation_config.eos_token_id = eos_ids
+
     final_lora_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(final_lora_dir))
     tokenizer.save_pretrained(str(final_lora_dir))
 
     summary = {
-        "model_name": args.model_name,
+        "model_name": load_target,
         "train_examples": len(train_raw),
         "val_examples": len(val_raw),
         "epochs": args.epochs,
@@ -529,17 +577,18 @@ def main() -> int:
         if checkpoint_repo and hf_token:
             api = HfApi(token=hf_token)
             api.create_repo(repo_id=checkpoint_repo, repo_type="model", private=True, exist_ok=True)
-            print(f"Uploading final_lora + training_summary.json to {checkpoint_repo} ...")
+            final_hub_dir = args.final_hub_dir.strip("/") or "final_lora"
+            print(f"Uploading {final_hub_dir} + training_summary.json to {checkpoint_repo} ...")
             api.upload_folder(
                 folder_path=str(final_lora_dir),
-                path_in_repo="final_lora",
+                path_in_repo=final_hub_dir,
                 repo_id=checkpoint_repo,
                 repo_type="model",
-                commit_message="Upload final trained LoRA adapter",
+                commit_message=f"Upload {final_hub_dir} trained LoRA adapter",
             )
             api.upload_file(
                 path_or_fileobj=str(summary_path),
-                path_in_repo="training_summary.json",
+                path_in_repo=f"{final_hub_dir}_training_summary.json" if final_hub_dir != "final_lora" else "training_summary.json",
                 repo_id=checkpoint_repo,
                 repo_type="model",
                 commit_message="Upload training summary",
