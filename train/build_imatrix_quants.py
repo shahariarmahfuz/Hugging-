@@ -374,6 +374,7 @@ def _eval_gguf_accuracy(
             "-c", "6144",
             "-ngl", str(ngl),
             "-np", "1",
+            "--no-warmup",
         ],
         stdin=subprocess.DEVNULL,
         stdout=srv_log_f,
@@ -382,7 +383,7 @@ def _eval_gguf_accuracy(
     )
     srv_log_f.close()
     try:
-        for _ in range(120):
+        for _ in range(480):
             if proc.poll() is not None:
                 tail = srv_log.read_text(encoding="utf-8", errors="replace")[-1500:]
                 raise RuntimeError(f"llama-server failed to start on {gguf_path}:\n{tail}")
@@ -534,6 +535,7 @@ def main() -> int:
     env["LD_LIBRARY_PATH"] = f"{quant_bin.parent}:{env.get('LD_LIBRARY_PATH', '')}"
 
     results: List[Dict[str, Any]] = []
+    report_path = WORKSPACE_ROOT / "schemas" / "quant_benchmark_report.json"
     has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
     for q in args.quants:
         q_low = q.strip().lower()
@@ -549,6 +551,7 @@ def main() -> int:
             subprocess.run(cmd, env=env, check=True)
 
         cpu_perf = _bench_cpu_gguf(tools["llama-bench"], out_gguf, threads=args.cpu_threads)
+        print(f"CPU BENCH ({tag}):", json.dumps(cpu_perf, ensure_ascii=False), flush=True)
         acc = _eval_gguf_accuracy(
             tools["llama-server"],
             out_gguf,
@@ -560,9 +563,8 @@ def main() -> int:
         row = {"quant": tag, "path": str(out_gguf), **cpu_perf, **acc}
         results.append(row)
         print("BENCH RESULT:", json.dumps(row, ensure_ascii=False), flush=True)
+        report_path.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    report_path = WORKSPACE_ROOT / "schemas" / "quant_benchmark_report.json"
-    report_path.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Saved full comparison report to {report_path}")
 
     if args.push_to_hub.strip():
