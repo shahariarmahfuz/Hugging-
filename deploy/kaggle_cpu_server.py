@@ -132,6 +132,32 @@ def _build_chat_ui(space_dir: Path) -> None:
     subprocess.run(["npm", "run", "build"], cwd=str(fe_dir), env=env, check=True)
 
 
+def _resolve_hf_token(cli_token: str, repo_root: Path) -> str:
+    """Resolve HF_TOKEN from CLI flag, env var, `.hf.env`, or Kaggle UserSecrets."""
+    if cli_token.strip():
+        return cli_token.strip()
+    env_tok = os.environ.get("HF_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    hf_env = repo_root / ".hf.env"
+    if hf_env.is_file():
+        for raw_ln in hf_env.read_text(encoding="utf-8").splitlines():
+            ln = raw_ln.strip()
+            if ln.startswith("HF_TOKEN="):
+                val = ln.split("=", 1)[1].strip()
+                if val:
+                    return val
+    try:
+        from kaggle_secrets import UserSecretsClient  # type: ignore
+
+        tok = str(UserSecretsClient().get_secret("HF_TOKEN") or "").strip()
+        if tok:
+            return tok
+    except Exception:
+        pass
+    return ""
+
+
 def ensure_gguf_weights(
     gguf_repo: str,
     gguf_filename: str,
@@ -153,12 +179,20 @@ def ensure_gguf_weights(
     if target.is_file():
         return target
     print(f"Downloading {gguf_filename} from {gguf_repo} ...", flush=True)
-    dl = hf_hub_download(
-        repo_id=gguf_repo,
-        filename=gguf_filename,
-        local_dir=str(assets_dir),
-        token=hf_token or None,
-    )
+    try:
+        dl = hf_hub_download(
+            repo_id=gguf_repo,
+            filename=gguf_filename,
+            local_dir=str(assets_dir),
+            token=hf_token or None,
+        )
+    except Exception as exc:
+        if not hf_token:
+            raise RuntimeError(
+                f"Failed to download {gguf_repo}/{gguf_filename} without HF_TOKEN (private repo). "
+                "Add HF_TOKEN to Kaggle Secrets (Add-ons -> Secrets) or pass --hf-token hf_..."
+            ) from exc
+        raise
     return Path(dl)
 
 
@@ -227,13 +261,14 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=7861)
     parser.add_argument("--target-app-url", default=os.environ.get("DEFAULT_TARGET_APP_URL", "https://akotapoultry.eu.cc"))
     parser.add_argument("--mcp-api-key", default=os.environ.get("NEXT_EGG_MCP_KEY", ""), help="Optional pre-filled MCP key")
+    parser.add_argument("--hf-token", default="", help="Optional HF token (also reads HF_TOKEN env or Kaggle Secrets)")
     parser.add_argument("--skip-ui", action="store_true", help="Skip building ai_frontend static UI (API-only mode)")
     parser.add_argument("--no-tunnel", action="store_true", help="Do not start cloudflared public HTTPS tunnel")
     args = parser.parse_args()
 
     repo_root = _ensure_repo_root()
     _ensure_python_deps()
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    hf_token = _resolve_hf_token(args.hf_token, repo_root)
     llama_bin = ensure_llama_server(args.llama_dir, repo_root)
     gguf_path = ensure_gguf_weights(args.gguf_repo, args.gguf_filename, args.assets_dir, hf_token)
 
