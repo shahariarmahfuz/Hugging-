@@ -50,5 +50,18 @@
     "restraint_accuracy": 0.9375,
     "dirty_ood_passed": 10,
     "dirty_ood_total": 16
+  },
+  {
+    "quant": "imatrix-q4_k_m",
+    "path": "/content/next_egg_train/outputs/imatrix_quants/next-egg-qwen35-4b-imatrix-q4_k_m.gguf",
+    "cpu_threads": 2,
+    "pp256_tok_s": 310.41,
+    "tg48_tok_s": 2.76,
+    "size_gib": 2.315,
+    "tool_name_accuracy": 0.9939,
+    "tool_args_accuracy": 0.872,
+    "restraint_accuracy": 0.9375,
+    "dirty_ood_passed": 8,
+    "dirty_ood_total": 16
   }
 ]

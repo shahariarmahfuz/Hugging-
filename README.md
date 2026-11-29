@@ -35,11 +35,13 @@
 - **Stage-2 OOD পোলিশ (`polish_180`, ৬১ স্টেপ — রেফারেন্স আর্কাইভ `final_lora_polish`):**
   - `dataset/train_ood_polish.jsonl` (`482` উদাহরণ) দিয়ে টার্গেটেড OOD ফিক্সে `16/16` (`100%`) OOD প্রোব পাস করলেও `test_eval` আর্গুমেন্ট অ্যাকুরেসি `91.07% -> 85.71%` (`think` ড্রিফট) নামায় জিরো-ড্রিফট **`checkpoint-180`** ফাইনাল GGUF-এ লক করা হয়েছে, আর OOD সেফগার্ড (`missing_sale_price`, `kalke -> yesterday`, `pay_full`) Space ইনফারেন্স সার্ভারে যোগ করা হয়েছে (`schemas/eval_report_polish.json`)।
 - **GGUF এক্সপোর্ট (`Shahariar6566/next-egg-qwen35-4b-gguf`):**
-  - `next-egg-qwen35-4b-q4_k_m.gguf` (**`2.315 GiB`**) — Hugging Face Space-এ ডিফল্ট লাইভ
+  - `next-egg-qwen35-4b-imatrix-q4_k_m.gguf` (**`2.315 GiB`**) — **Kaggle CPU ডিফল্ট উইনার:** ২-থ্রেড `tg48 = 2.76 tok/s`, **`99.39%`** টুল নেম, **`87.20%`** টুল আর্গস (`+3.05%` ওভার আনক্যালিব্রেটেড `q4_k_m`), **`93.75%`** রিস্ট্রেইন্ট (`schemas/quant_benchmark_report.json`)
+  - `next-egg-qwen35-4b-imatrix-iq4_xs.gguf` (**`2.140 GiB`**) — **সর্বোচ্চ একুরেসি:** **`100.0%`** টুল নেম, **`89.63%`** টুল আর্গস, **`93.75%`** রিস্ট্রেইন্ট, **`10/16`** OOD প্রোব, `pp256 = 355.0 tok/s`, `tg48 = 2.23 tok/s`
+  - `next-egg-qwen35-4b-q4_k_m.gguf` (**`2.315 GiB`**) — Hugging Face Space বেসলাইন (`tg48 = 2.78 tok/s`, `98.78%` / `84.15%`)
   - `next-egg-qwen35-4b-q6_k.gguf` (**`2.988 GiB`**) — উচ্চতর বাংলা বানান ও সংখ্যা নির্ভুলতার জন্য প্রস্তুত
 - **লাইভ Hugging Face Space:** [Shahariar6566/qwen-chat](https://shahariar6566-qwen-chat.hf.space/ai/) (`cpu-basic` 16 GB RAM, `-c 8192`, `Q8_0` KV cache, `/api/v1/mcp?profile=slm` + যেকোনো এক্সটার্নাল `next_egg` সার্ভারে MCP সংযোগযোগ্য)
 
-## দ্রুত চালানোর কমান্ড (Colab T4)
+## দ্রুত চালানোর কমান্ড (Colab T4 ও Kaggle CPU)
 ```bash
 # ১. লোকাল .hf.env তৈরি করে রিমোট ব্রিজ দিয়ে ওয়ার্কস্পেস ও সিক্রেট পাঠান
 python3 bridge/colab_bridge_client.py upload-bundle /content/next_egg_train
@@ -55,11 +57,12 @@ python3 bridge/colab_bridge_client.py start-job train "python3 -u train/train_qw
 python3 bridge/colab_bridge_client.py start-job eval "python3 -u train/eval_tool_calling.py" --cwd /content/next_egg_train
 python3 bridge/colab_bridge_client.py start-job export "python3 -u train/export_gguf.py --quants q4_k_m q6_k" --cwd /content/next_egg_train
 
-# ৫. GPU-তে বাংলা imatrix + Q4_0 / Q3_K_M / IQ4_XS কোয়ান্ট তৈরি ও ৪-থ্রেড CPU বেঞ্চমার্ক
-python3 -u train/build_imatrix_quants.py --quants q4_0 q4_k_m q3_k_m iq4_xs --cpu-threads 4
+# ৫. GPU-তে বাংলা imatrix + কোয়ান্ট তৈরি ও CPU স্পিড বনাম অ্যাকুরেসি বেঞ্চমার্ক
+python3 -u train/build_imatrix_quants.py --quants q4_0 q4_k_m q3_k_m iq4_xs --cpu-threads 2
+python3 -u train/build_imatrix_quants.py --quants imatrix-q4_k_m --append-report --cpu-threads 2
 
-# ৬. Kaggle CPU (4 vCPU, 30 GB RAM)-এ চালানো
-python3 -u deploy/kaggle_cpu_server.py --threads 4 --gguf-filename next-egg-qwen35-4b-q4_k_m.gguf
+# ৬. Kaggle CPU (4 vCPU, 30 GB RAM)-এ সম্পূর্ণ Next Egg Chat UI + Cloudflared HTTPS URL চালানো (এক-লাইনের কমান্ড)
+git clone --depth 1 https://github.com/shahariarmahfuz/Hugging-.git /kaggle/working/next_egg_ai && python3 -u /kaggle/working/next_egg_ai/deploy/kaggle_cpu_server.py
 ```
 
 *নোট: নিরাপত্তার জন্য `.hf.env`, `.bridge.env` ও ওজন ফাইল `.gitignore`-এ বাদ রাখা হয়েছে; কোনো টোকেন GitHub রেপোতে রাখা হয়নি।*

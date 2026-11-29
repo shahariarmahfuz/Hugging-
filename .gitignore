@@ -15,3 +15,4 @@ __pycache__/
 space_app/ai_frontend/node_modules/
 space_app/ai_frontend/.next/
 space_app/ai_frontend/out/
+space_app/ai_frontend/next-env.d.ts

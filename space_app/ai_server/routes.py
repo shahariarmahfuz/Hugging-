@@ -9,7 +9,7 @@ import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import LOCAL_BACKEND_MCP_URL, MODEL_LABEL, get_frontend_dist_dir
@@ -70,6 +70,13 @@ def index():
     if index_file.is_file():
         return FileResponse(str(index_file), headers={"Cache-Control": "no-cache"})
     return HTMLResponse(content=_FALLBACK_HTML)
+
+
+@router.get("/ai")
+@router.get("/ai/")
+def ai_redirect():
+    """Redirect /ai and /ai/ cleanly to root `/` in standalone Kaggle/tunnel mode."""
+    return RedirectResponse(url="/", status_code=302)
 
 
 @router.get("/health")
