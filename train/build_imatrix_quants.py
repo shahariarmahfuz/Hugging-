@@ -101,6 +101,42 @@ def build_calibration_corpus(
     return out_txt
 
 
+def _ensure_soname_symlinks(bin_dir: Path) -> None:
+    """Create missing *.so.MAJOR and *.so symlinks when tar extraction flattens files."""
+    for p in sorted(bin_dir.glob("*.so.*")):
+        m = re.match(r"^(.+\.so\.\d+)\.\d+.*$", p.name)
+        if not m:
+            continue
+        soname = bin_dir / m.group(1)
+        if not soname.exists():
+            soname.symlink_to(p.name)
+        base_so = bin_dir / m.group(1).rsplit(".", 1)[0]
+        if not base_so.exists():
+            base_so.symlink_to(soname.name)
+
+
+def _download_extract_flat(url: str, dest_dir: Path, tgz_path: Path) -> None:
+    """Download tar.gz archive and extract regular files + symlinks cleanly into dest_dir."""
+    import tarfile
+
+    urllib.request.urlretrieve(url, tgz_path)
+    with tarfile.open(tgz_path, "r:gz") as tf:
+        for member in tf.getmembers():
+            base = os.path.basename(member.name)
+            if not base:
+                continue
+            target = dest_dir / base
+            if member.isfile():
+                member.name = base
+                tf.extract(member, path=dest_dir)
+            elif member.issym():
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.symlink_to(os.path.basename(member.linkname))
+    tgz_path.unlink(missing_ok=True)
+    _ensure_soname_symlinks(dest_dir)
+
+
 def _find_or_build_llama_tools() -> Dict[str, Path]:
     """Locate or download prebuilt llama.cpp binaries (CUDA/Ubuntu x64 in ~15s, saving 25m compile!)."""
     candidates = [
@@ -125,9 +161,10 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
                 break
 
     if all(k in found for k in needed):
+        for p in found.values():
+            _ensure_soname_symlinks(p.parent)
         return found
 
-    import tarfile
     has_cuda = shutil.which("nvidia-smi") is not None or shutil.which("nvcc") is not None
     bin_dir = Path("/tmp/llama_b12760_bin")
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -139,14 +176,7 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
     tgz = Path("/tmp/llama_b12760_tools.tar.gz")
     print(f"Downloading prebuilt llama.cpp tools from {url} ...", flush=True)
     try:
-        urllib.request.urlretrieve(url, tgz)
-        with tarfile.open(tgz, "r:gz") as tf:
-            for member in tf.getmembers():
-                if not member.isfile():
-                    continue
-                member.name = os.path.basename(member.name)
-                tf.extract(member, path=bin_dir)
-        tgz.unlink(missing_ok=True)
+        _download_extract_flat(url, bin_dir, tgz)
         for name in needed:
             p = bin_dir / name
             if p.is_file():
@@ -162,14 +192,7 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
             if has_cuda and test_run.returncode != 0:
                 cudart_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12760/cudart-llama-b12760-bin-ubuntu-cuda-12.8-x64.tar.gz"
                 print(f"Downloading CUDA 12.8 runtime libs from {cudart_url} ...", flush=True)
-                urllib.request.urlretrieve(cudart_url, tgz)
-                with tarfile.open(tgz, "r:gz") as tf:
-                    for member in tf.getmembers():
-                        if not member.isfile():
-                            continue
-                        member.name = os.path.basename(member.name)
-                        tf.extract(member, path=bin_dir)
-                tgz.unlink(missing_ok=True)
+                _download_extract_flat(cudart_url, bin_dir, tgz)
                 test_run = subprocess.run(
                     [str(bin_dir / "llama-bench"), "--list-devices"],
                     env=run_env,
@@ -185,13 +208,7 @@ def _find_or_build_llama_tools() -> Dict[str, Path]:
     if has_cuda:
         cpu_url = "https://github.com/ggml-org/llama.cpp/releases/download/b12760/llama-b12760-bin-ubuntu-x64.tar.gz"
         try:
-            urllib.request.urlretrieve(cpu_url, tgz)
-            with tarfile.open(tgz, "r:gz") as tf:
-                for member in tf.getmembers():
-                    if member.isfile():
-                        member.name = os.path.basename(member.name)
-                        tf.extract(member, path=bin_dir)
-            tgz.unlink(missing_ok=True)
+            _download_extract_flat(cpu_url, bin_dir, tgz)
             for name in needed:
                 if (bin_dir / name).is_file():
                     (bin_dir / name).chmod(0o755)
